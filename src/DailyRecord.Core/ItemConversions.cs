@@ -21,7 +21,7 @@ public sealed partial class TaskService
 
     public void ConvertItem(TaskItem selected, ItemKind target, string title, string notes, DateOnly date, bool important,
         EventImportance importance = EventImportance.Normal, RepeatRule repeat = RepeatRule.None,
-        EditScope scope = EditScope.ThisOccurrence, IReadOnlyList<NoteImage>? images = null, TaskColor? color = null, int? durationDays = null)
+        EditScope scope = EditScope.ThisOccurrence, IReadOnlyList<NoteImage>? images = null, TaskColor? color = null, int? durationDays = null, int? sessionCount = null)
     {
         if (!State.Tasks.Contains(selected)) throw new ArgumentException("事项已变化，请重新打开编辑。");
         ArgumentNullException.ThrowIfNull(notes);
@@ -38,6 +38,7 @@ public sealed partial class TaskService
         {
             var period = LongTermSchedule.Create(date, durationDays); replacement!.LongTermPeriods.Add(period); replacement.EndDate = period.End;
         }
+        if (target == ItemKind.Event) EventSessions.SetCount(replacement!, sessionCount);
         var ids = images is null ? [.. selected.ImageIds] : PrepareImages(images);
         var original = Definition(selected); var anchor = selected.OccurrenceDate;
         if (selected.State == TaskState.Completed) selected.CompletedOrigin ??= CaptureCompletionOrigin(selected);
@@ -46,6 +47,7 @@ public sealed partial class TaskService
             selected.ConversionSources.Add(new(original.Id, sourceDay));
             if (original.Repeat == RepeatRule.None || scope == EditScope.ThisAndFuture)
             {
+                if (original.Series is { } series) original.Series = series with { Closed = true };
                 var end = sourceDay.AddDays(-1);
                 if (original.EndDate is null || end < original.EndDate) original.EndDate = end;
                 foreach (var task in State.Tasks.Where(t => t.Id != selected.Id && t.EventId == original.Id &&
@@ -62,7 +64,11 @@ public sealed partial class TaskService
         if (replacement is not null)
         {
             replacement.ImageIds = [.. ids]; replacement.IsImportant = important; replacement.Color = selected.Color;
-            if (selected.State == TaskState.Cancelled) replacement.EndDate = replacement.StartDate.AddDays(-1);
+            if (selected.State == TaskState.Cancelled)
+            {
+                replacement.EndDate = replacement.StartDate.AddDays(-1);
+                if (replacement.Series is { } series) replacement.Series = series with { Closed = true };
+            }
             State.Events.Add(replacement);
         }
         selected.ColorOverride = false;

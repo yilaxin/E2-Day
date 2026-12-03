@@ -33,7 +33,7 @@ export function validateMobileState(state){
  for(const row of records)if(typeof row.Title!=='string'||!row.Title.trim()||typeof row.Notes!=='string'||!Array.isArray(row.ImageIds)||row.ImageIds.length>8||new Set(row.ImageIds).size!==row.ImageIds.length||row.ImageIds.some(id=>typeof id!=='string'||! /^[A-F0-9]{64}$/.test(id)))fail();
  const events=new Set(state.Events.map(row=>row.Id)),tasks=new Set(state.Tasks.map(row=>row.Id)),occurrencesSeen=new Set();
  for(const row of state.Events)if(!validDate(row.StartDate)||!['Normal','Important','VeryImportant'].includes(row.Importance)||!['None','Weekly','Monthly','Yearly','LunarYearly','Daily'].includes(row.Repeat)||row.Repeat==='LunarYearly'&&(!Number.isInteger(row.LunarMonth)||row.LunarMonth<1||row.LunarMonth>12||!Number.isInteger(row.LunarDay)||row.LunarDay<1||row.LunarDay>30))fail();
- for(const ev of state.Events){if(ev.LongTermPeriods!==undefined&&(!Array.isArray(ev.LongTermPeriods)||ev.LongTermPeriods.length>2000||ev.Repeat!=='Daily'&&ev.LongTermPeriods.length))fail();let prior=null;for(const p of ev.LongTermPeriods||[]){if(!p||!validDate(p.Start)||p.Start<ev.StartDate||typeof p.EndConfirmed!=='boolean'||p.End!=null&&(!validDate(p.End)||p.End<p.Start&&!p.EndConfirmed)||prior&&(prior.End==null||prior.End>=p.Start))fail();prior=p;}}
+ for(const ev of state.Events){const s=ev.Series;if(s!=null&&(!['Weekly','Monthly','Yearly','LunarYearly'].includes(ev.Repeat)||!Number.isInteger(s.Count)||s.Count<1||s.Count>11000||!Number.isInteger(s.Offset)||s.Offset<0||s.Offset+s.Count>11000||!Number.isInteger(s.NominalDay)||s.NominalDay<1||s.NominalDay>31||typeof s.Closed!=='boolean'||!validDate(ev.EndDate)))fail();if(ev.LongTermPeriods!==undefined&&(!Array.isArray(ev.LongTermPeriods)||ev.LongTermPeriods.length>2000||ev.Repeat!=='Daily'&&ev.LongTermPeriods.length))fail();let prior=null;for(const p of ev.LongTermPeriods||[]){if(!p||!validDate(p.Start)||p.Start<ev.StartDate||typeof p.EndConfirmed!=='boolean'||p.End!=null&&(!validDate(p.End)||p.End<p.Start&&!p.EndConfirmed)||prior&&(prior.End==null||prior.End>=p.Start))fail();prior=p;}}
  if(state.Settings.CalendarView!==undefined&&!['All','HideLongTerm','Plain'].includes(state.Settings.CalendarView)||state.Settings.PreviousCalendarView!==undefined&&!['All','HideLongTerm'].includes(state.Settings.PreviousCalendarView))fail();
  const execution=state.Settings.ExecutionPlan;
  if(execution!=null&&(!validDate(execution.Day)||typeof execution.Manual!=='boolean'||!Array.isArray(execution.TaskIds)||
@@ -56,8 +56,8 @@ export function occurrences(event,from,to,lunar={}){
  if(event.Repeat==='None')push(start);
  else if(event.Repeat==='Daily'){for(let date=from;date<=to;date=addDays(date,1))push(date);}
  else if(event.Repeat==='Weekly'){let date=from;while(dayDate(date).getDay()!==s.getDay())date=addDays(date,1);for(;date<=to;date=addDays(date,7))push(date);}
- else if(event.Repeat==='Monthly'){for(let y=f.getFullYear(),m=f.getMonth();y<t.getFullYear()||y===t.getFullYear()&&m<=t.getMonth();){push(dateString(new Date(y,m,Math.min(s.getDate(),new Date(y,m+1,0).getDate()),12)));if(++m===12){m=0;y++;}}}
- else if(event.Repeat==='Yearly'){for(let y=f.getFullYear();y<=t.getFullYear();y++)push(dateString(new Date(y,s.getMonth(),Math.min(s.getDate(),new Date(y,s.getMonth()+1,0).getDate()),12)));}
+ else if(event.Repeat==='Monthly'){for(let y=f.getFullYear(),m=f.getMonth();y<t.getFullYear()||y===t.getFullYear()&&m<=t.getMonth();){push(dateString(new Date(y,m,Math.min(event.Series?.NominalDay??s.getDate(),new Date(y,m+1,0).getDate()),12)));if(++m===12){m=0;y++;}}}
+ else if(event.Repeat==='Yearly'){for(let y=f.getFullYear();y<=t.getFullYear();y++)push(dateString(new Date(y,s.getMonth(),Math.min(event.Series?.NominalDay??s.getDate(),new Date(y,s.getMonth()+1,0).getDate()),12)));}
  else if(event.Repeat==='LunarYearly'){for(const date of lunar[`${event.LunarMonth}-${event.LunarDay}`]||[])push(date);}
  return result;
 }

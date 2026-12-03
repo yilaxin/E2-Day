@@ -13,6 +13,11 @@ internal sealed class EditDialog : Window
     private readonly ComboBox _importance;
     private readonly ComboBox _repeat;
     private readonly ComboBox _scope;
+    private readonly ComboBox _limit = new() { ItemsSource = new[] { "不限次数", "共安排 N 次" }, Tag = "series-limit" };
+    private readonly TextBox _count = new() { MaxLength = 5, Tag = "series-count" };
+    private readonly StackPanel _seriesFields;
+    public int? SessionCount => Kind == ItemKind.Event && EventSessions.Repeats(Repeat) && _seriesFields.IsEnabled && _limit.SelectedIndex == 1
+        ? int.TryParse(_count.Text, out var count) && count > 0 ? count : throw new ArgumentException("请输入正整数场次。") : null;
     private readonly CheckBox _importantTask;
     private readonly ComboBox _color;
     private readonly ComboBox _colorScope;
@@ -84,7 +89,11 @@ internal sealed class EditDialog : Window
         _duration = new DurationEditor(() => Kind == ItemKind.LongTerm && _originalKind == ItemKind.LongTerm && _definition is not null ?
             _service?.DurationEditStart(_definition) ?? _definition.StartDate : _date.SelectedDate is { } selected ? DateOnly.FromDateTime(selected) : date, days);
         _scopeFields = Ui.Stack(Ui.Label("影响范围"), _scope);
-        _eventFields = Ui.Stack(Ui.Label("事件重要程度 · 决定提前提醒天数"), _importance, Ui.Label("重复规则"), _repeat);
+        _limit.SelectedIndex = ev?.Series is null ? 0 : 1;
+        _count.Text = ev?.Series is { } series && task?.OccurrenceDate is { } occurrence
+            ? Math.Max(1, series.Count - EventSessions.Index(ev, occurrence)).ToString() : "8";
+        _seriesFields = Ui.Stack(Ui.Label("安排次数（从本次起）"), _limit, _count);
+        _eventFields = Ui.Stack(Ui.Label("事件重要程度 · 决定提前提醒天数"), _importance, Ui.Label("重复规则"), _repeat, _seriesFields);
         var form = Ui.Stack(_heading, Ui.Text("保存前可调整类型，原有内容和历史继续保留。", 12, Ui.Muted),
             Ui.Label("事项类型"), _kind, Ui.Label("标题"), _title, _dateLabel, _date, _scopeFields, _eventFields, _duration, _hint,
             Ui.Label("颜色分类"), _color, _colorScopeFields, Ui.Label("备注 · 文字与图片（可选）"), _notes, _images, _importantTask,
@@ -97,6 +106,7 @@ internal sealed class EditDialog : Window
         Grid.SetRow(actions, 1); layout.Children.Add(actions); Content = layout;
         _kind.SelectionChanged += (_, _) => UpdateHint(); _importance.SelectionChanged += (_, _) => UpdateHint();
         _scope.SelectionChanged += (_, _) => UpdateHint(); _repeat.SelectionChanged += (_, _) => UpdateHint(); _date.SelectedDateChanged += (_, _) => UpdateHint();
+        _limit.SelectionChanged += (_, _) => UpdateHint(); _count.TextChanged += (_, _) => UpdateHint();
         Loaded += (_, _) => { _title.Focus(); UpdateHint(); }; UpdateHint();
     }
 
@@ -126,7 +136,12 @@ internal sealed class EditDialog : Window
         var labels = converting ? new[] { "仅转换这一次，原后续安排继续", "转换这次，并停止原后续安排" } : new[] { "仅这一次", "这一次及以后" };
         if (_scope.ItemsSource is not string[] previous || !previous.SequenceEqual(labels))
         { var index = Math.Max(0, _scope.SelectedIndex); _scope.ItemsSource = labels; _scope.SelectedIndex = index; }
+        _scope.IsEnabled = converting || _definition?.Series?.Closed != true;
+        if (!_scope.IsEnabled && _scope.SelectedIndex == 1) _scope.SelectedIndex = 0;
         _repeat.IsEnabled = !archivedEdit && (!recurring || converting || Scope == EditScope.ThisAndFuture);
+        _seriesFields.Visibility = Kind == ItemKind.Event && EventSessions.Repeats(Repeat) ? Visibility.Visible : Visibility.Collapsed;
+        _seriesFields.IsEnabled = _repeat.IsEnabled;
+        _count.Visibility = _limit.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
         _importance.IsEnabled = !archivedEdit;
         var hints = new List<string>();
         if (archivedEdit) hints.Add("归档事项仅修改本条内容，不恢复待办或改动旧重复规则；也可切换成其他类型并保留归档状态。");
@@ -142,6 +157,19 @@ internal sealed class EditDialog : Window
         {
             if (Kind == ItemKind.Event)
             {
+                if (_seriesFields.Visibility == Visibility.Visible)
+                {
+                    if (!_seriesFields.IsEnabled && _service?.SessionLabel(_task!) is { } label) hints.Add(label);
+                    else if (_limit.SelectedIndex == 1)
+                    {
+                        try
+                        {
+                            var preview = PreviewCount();
+                            hints.Add($"首场 {preview.StartDate:yyyy/M/d}　→　末场 {preview.EndDate:yyyy/M/d}，共 {preview.Series!.Count} 次");
+                        }
+                        catch (ArgumentException ex) { hints.Add(ex.Message); }
+                    }
+                }
                 var lead = (_service?.State.Settings ?? new UserSettings()).LeadDays(Importance);
                 hints.Add($"当前设置：提前 {lead} 天，预计从 {Date.AddDays(-lead):yyyy/M/d} 开始提醒。");
                 if (Repeat == RepeatRule.LunarYearly)
@@ -160,6 +188,9 @@ internal sealed class EditDialog : Window
         _hint.Text = string.Join("\n", hints);
     }
 
+    private EventDefinition PreviewCount() => TaskService.PreviewSeries(Date, Repeat, SessionCount ?? 1,
+        Kind == _originalKind ? _definition : null, _task?.OccurrenceDate);
+
     private void Accept()
     {
         if (!_images.PendingImport.IsCompleted) { MessageBox.Show(this, "图片还在处理中，请稍等。", "正在添加图片"); return; }
@@ -170,6 +201,8 @@ internal sealed class EditDialog : Window
             try { _ = _duration.Period; if (_definition is not null && _originalKind == Kind && DurationChanged) _service?.ValidateLongTermDuration(_definition, DurationDays); }
             catch (ArgumentException ex) { MessageBox.Show(this, ex.Message, "检查持续时间"); return; }
         }
+        try { if (SessionCount is not null) _ = PreviewCount(); }
+        catch (ArgumentException ex) { MessageBox.Show(this, ex.Message, "检查场次"); return; }
         DialogResult = true;
     }
 }
@@ -178,7 +211,8 @@ internal sealed class EditDialog : Window
 internal sealed class ScopeDialog : Window
 {
     public EditScope Scope { get; private set; }
-    public ScopeDialog(Window owner)
+    public bool Append { get; private set; }
+    public ScopeDialog(Window owner, bool canAppend = false)
     {
         Owner = owner; Title = "取消重复事件"; Width = 430; SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize; WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -187,6 +221,8 @@ internal sealed class ScopeDialog : Window
             Ui.Button("仅这一次", () => { Scope = EditScope.ThisOccurrence; DialogResult = true; }),
             Ui.Button("这一次及以后", () => { Scope = EditScope.ThisAndFuture; DialogResult = true; }),
             Ui.Button("返回", () => DialogResult = false));
+        if (canAppend) ((StackPanel)Content).Children.Insert(3, Ui.Button("取消本场，末尾追加一次", () =>
+        { Scope = EditScope.ThisOccurrence; Append = true; DialogResult = true; }));
         ((StackPanel)Content).Margin = new Thickness(26);
         foreach (FrameworkElement child in ((StackPanel)Content).Children) child.Margin = new Thickness(0, 0, 0, 12);
     }

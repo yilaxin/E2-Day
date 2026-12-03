@@ -92,10 +92,11 @@ public sealed partial class TaskService
         return task;
     }
 
-    public EventDefinition AddEvent(string title, string notes, DateOnly date, EventImportance importance, RepeatRule repeat, IReadOnlyList<NoteImage>? images = null, bool important = false, TaskColor color = TaskColor.None)
+    public EventDefinition AddEvent(string title, string notes, DateOnly date, EventImportance importance, RepeatRule repeat, IReadOnlyList<NoteImage>? images = null, bool important = false, TaskColor color = TaskColor.None, int? sessionCount = null)
     {
         var ev = CreateDefinition(title, notes, date, importance, repeat);
         if (!Enum.IsDefined(color)) throw new ArgumentException("分类颜色无效。");
+        EventSessions.SetCount(ev, sessionCount);
         ev.IsImportant = important; ev.Color = color;
         ev.ImageIds = PrepareImages(images);
         State.Events.Add(ev);
@@ -198,13 +199,23 @@ public sealed partial class TaskService
     }
 
     public void EditEvent(TaskItem selected, string title, string notes, DateOnly date,
-        EventImportance importance, RepeatRule repeat, EditScope scope, IReadOnlyList<NoteImage>? images = null)
+        EventImportance importance, RepeatRule repeat, EditScope scope, IReadOnlyList<NoteImage>? images = null, int? sessionCount = null)
     {
         var old = State.Events.Single(e => e.Id == selected.EventId);
+        if (old.Series is { Closed: true } && scope == EditScope.ThisAndFuture)
+            throw new ArgumentException("这一轮已结束，可单独编辑本场。");
         if (selected.State == TaskState.Completed) selected.CompletedOrigin ??= CaptureCompletionOrigin(selected);
         var replacement = CreateDefinition(title, notes, date, importance,
             old.Repeat != RepeatRule.None && scope == EditScope.ThisOccurrence ? RepeatRule.None : repeat);
         replacement.ImageIds = images is null ? [.. selected.ImageIds] : PrepareImages(images);
+        if (sessionCount is { } count && EventSessions.Repeats(replacement.Repeat))
+        {
+            var preview = PreviewSeries(date, repeat, count, old, selected.OccurrenceDate);
+            replacement.StartDate = preview.StartDate; replacement.LunarMonth = preview.LunarMonth; replacement.LunarDay = preview.LunarDay;
+            var offset = old.Series is { } prior ? prior.Offset + EventSessions.Index(old, selected.OccurrenceDate!.Value) : 0;
+            EventSessions.SetCount(replacement, count, offset, old.Repeat == RepeatRule.None ? null : old.Id, preview.Series!.NominalDay);
+        }
+        replacement.IsImportant = old.IsImportant;
         replacement.Color = old.Color;
         if (replacement.Repeat == RepeatRule.Daily) replacement.IsImportant = selected.IsImportant;
         if (old.Repeat == RepeatRule.None)
@@ -218,7 +229,7 @@ public sealed partial class TaskService
             old.IsImportant = replacement.IsImportant;
             old.LunarMonth = replacement.LunarMonth;
             old.LunarDay = replacement.LunarDay;
-            old.EndDate = null;
+            old.EndDate = replacement.EndDate; old.Series = replacement.Series;
             selected.OccurrenceDate = replacement.StartDate;
             ApplyDefinition(selected, old, replacement.StartDate);
         }
@@ -233,8 +244,18 @@ public sealed partial class TaskService
         else
         {
             var anchor = selected.OccurrenceDate!.Value;
+            if (old.Series is { } original) old.Series = original with { Closed = true };
             old.EndDate = anchor.AddDays(-1);
             State.Events.Add(replacement);
+            if (replacement.Series is not null)
+            {
+                foreach (var kept in State.Tasks.Where(t => t.Id != selected.Id && t.EventId == old.Id &&
+                    t.State != TaskState.Open && t.OccurrenceDate >= anchor && t.OccurrenceDate >= replacement.StartDate))
+                {
+                    var day = kept.OccurrenceDate!.Value;
+                    if (Recurrence.Between(replacement, day, day).Any()) kept.ConversionSources.Add(new(replacement.Id, day));
+                }
+            }
             foreach (var task in State.Tasks.Where(t => t.EventId == old.Id && t.Id != selected.Id &&
                 t.OccurrenceDate >= anchor && t.State == TaskState.Open))
                 CancelWithoutSave(task, "重复安排已更新");
@@ -262,17 +283,25 @@ public sealed partial class TaskService
         task.EventImportance = ev.Importance;
     }
 
-    public void CancelEvent(TaskItem selected, EditScope scope)
+    public void CancelEvent(TaskItem selected, EditScope scope, bool append = false)
     {
         var ev = State.Events.Single(e => e.Id == selected.EventId);
+        if (append)
+        {
+            if (scope != EditScope.ThisOccurrence || ev.Series is not { Closed: false } series || selected.State != TaskState.Open)
+                throw new ArgumentException("仅能为仍在安排中的系列取消本场并追加一次。");
+            AppendSessionCore(ev, selected, series);
+        }
         if (ev.Repeat == RepeatRule.None || scope == EditScope.ThisAndFuture)
         {
             var anchor = selected.OccurrenceDate!.Value;
+            if (ev.Series is { } original) ev.Series = original with { Closed = true };
             ev.EndDate = anchor.AddDays(-1);
             foreach (var task in State.Tasks.Where(t => t.EventId == ev.Id && t.OccurrenceDate >= anchor && t.State == TaskState.Open))
                 CancelWithoutSave(task, "事件已取消");
         }
         else if (selected.State == TaskState.Open) CancelWithoutSave(selected, "本次事件已取消");
+        if (append) EnsureUpcoming();
         Save();
     }
 
@@ -312,6 +341,7 @@ public sealed partial class TaskService
         var from = new DateOnly(year, 1, 1);
         var to = new DateOnly(year, 12, 31);
         var days = new Dictionary<DateOnly, CalendarDayBuilder>();
+        var seriesById = State.Events.Where(e => e.Series is not null).ToDictionary(e => e.Id);
         var existingEvents = new HashSet<string>();
         var existingOccurrences = new HashSet<(string, DateOnly?)>();
         CalendarDayBuilder Day(DateOnly date)
@@ -331,7 +361,8 @@ public sealed partial class TaskService
                 mode == CalendarViewMode.HideLongTerm && task.EventId is { } dailyId && longTerms.Contains(dailyId)) continue;
             var day = Day(task.ScheduledDate);
             day.Count++; day.RecordedCount++; day.Important |= task.IsImportant;
-            day.Tasks.Add(new(task.Title, task.IsImportant, task.State, task.IsEvent, task.EventImportance));
+            day.Tasks.Add(new(task.Title, task.IsImportant, task.State, task.IsEvent, task.EventImportance,
+                task.EventId is { } id && seriesById.TryGetValue(id, out var series) ? EventSessions.Label(series, task.OccurrenceDate) : null));
             if (task.IsEvent) day.Titles.Add((task.State == TaskState.Completed ? "✓ " + task.Title : task.Title, task.EventImportance));
         }
         foreach (var ev in State.Events)
@@ -343,7 +374,7 @@ public sealed partial class TaskService
                 var day = Day(occurrence);
                 day.Count++; day.Titles.Add((ev.Title, ev.Importance));
                 day.Important |= ev.IsImportant;
-                day.Tasks.Add(new(ev.Title, ev.IsImportant, TaskState.Open, true, ev.Importance));
+                day.Tasks.Add(new(ev.Title, ev.IsImportant, TaskState.Open, true, ev.Importance, EventSessions.Label(ev, occurrence)));
             }
         }
         return days.ToDictionary(p => p.Key, p => new CalendarDaySummary(p.Value.Count, p.Value.RecordedCount,

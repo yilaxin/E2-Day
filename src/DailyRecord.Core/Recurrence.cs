@@ -86,14 +86,14 @@ public static class Recurrence
                     var year = total / 12;
                     var month = total % 12 + 1;
                     if (year > to.Year || year == to.Year && month > to.Month) break;
-                    var occurrence = new DateOnly(year, month, Math.Min(start.Day, DateTime.DaysInMonth(year, month)));
+                    var occurrence = new DateOnly(year, month, Math.Min(definition.Series?.NominalDay ?? start.Day, DateTime.DaysInMonth(year, month)));
                     if (occurrence >= from && occurrence <= to) yield return occurrence;
                 }
                 break;
             case RepeatRule.Yearly:
                 for (var year = from.Year; year <= to.Year; year++)
                 {
-                    var occurrence = new DateOnly(year, start.Month, Math.Min(start.Day, DateTime.DaysInMonth(year, start.Month)));
+                    var occurrence = new DateOnly(year, start.Month, Math.Min(definition.Series?.NominalDay ?? start.Day, DateTime.DaysInMonth(year, start.Month)));
                     if (occurrence >= from && occurrence <= to) yield return occurrence;
                 }
                 break;

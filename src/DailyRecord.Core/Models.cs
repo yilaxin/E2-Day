@@ -26,6 +26,7 @@ public sealed class SystemClock : IClock
 
 public sealed class EventDefinition
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public EventSeries? Series { get; set; }
     public List<LongTermPeriod> LongTermPeriods { get; set; } = [];
     public TaskColor Color { get; set; }
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
@@ -43,6 +44,7 @@ public sealed class EventDefinition
 
 public sealed class TaskItem
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool ReplacementAppended { get; set; }
     public TaskColor Color { get; set; }
     public bool ColorOverride { get; set; }
     public QuickColorRestore? QuickColorRestore { get; set; }
@@ -196,6 +198,18 @@ public static class StateJson
         {
             if (ev.LongTermPeriods is null || ev.LongTermPeriods.Count > 2000 || ev.Repeat != RepeatRule.Daily && ev.LongTermPeriods.Count > 0)
                 throw new InvalidDataException("长期任务阶段数据无效。");
+            if (ev.Series is { } series)
+            {
+                if (!EventSessions.Repeats(ev.Repeat) || series.Count is < 1 or > 11000 || series.Offset < 0 ||
+                    series.Offset > 11000 - series.Count || series.NominalDay is < 1 or > 31 || ev.EndDate is null)
+                    throw new InvalidDataException("事件场次设置无效。");
+                try
+                {
+                    var last = EventSessions.DateAt(ev, series.Count - 1, series.NominalDay);
+                    if (series.Closed ? ev.EndDate > last : ev.EndDate != last) throw new InvalidDataException("场次与结束日期不一致。");
+                }
+                catch (ArgumentException ex) { throw new InvalidDataException("事件日期无效。", ex); }
+            }
             LongTermPeriod? previous = null;
             foreach (var period in ev.LongTermPeriods)
             {

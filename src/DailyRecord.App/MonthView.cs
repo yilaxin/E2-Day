@@ -138,9 +138,9 @@ public partial class MainWindow
         {
             var completed = task.State == TaskState.Completed;
             var prefix = (task.IsImportant ? "★ " : "") + (completed ? "✓ " : task.IsImportant ? "" : "· ");
-            var label = Ui.Text(prefix + task.Title, 11, task.IsImportant ? Ui.Amber : Ui.Ink);
+            var label = Ui.Text(prefix + task.Title + (task.Session is null ? "" : " · " + task.Session), 11, task.IsImportant ? Ui.Amber : Ui.Ink);
             label.Tag = "month-task"; label.TextWrapping = TextWrapping.NoWrap; label.TextTrimming = TextTrimming.CharacterEllipsis;
-            label.Margin = new Thickness(0, 4, 0, 0); label.ToolTip = task.Title;
+            label.Margin = new Thickness(0, 4, 0, 0); label.ToolTip = label.Text;
             if (completed) { label.Opacity = 0.55; label.TextDecorations = TextDecorations.Strikethrough; }
             day.Tasks.Children.Add(label);
         }

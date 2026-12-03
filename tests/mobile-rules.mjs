@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {occurrences,imageIds,dateString,portableHash,validateMobileState,ProfileWriter,visible,endLongTerm,convertedOccurrence,completionOrigin,previewImport,resolveImport} from '../src/DailyRecord.Mobile/app.js';
 const event={StartDate:'2024-01-31',EndDate:null,Repeat:'Monthly'};
+assert.deepEqual(occurrences({...event,StartDate:'2027-04-30',EndDate:'2027-05-31',Series:{NominalDay:31}},'2027-04-01','2027-12-31'),['2027-04-30','2027-05-31']);
 assert.deepEqual(occurrences(event,'2024-01-01','2024-03-31'),['2024-01-31','2024-02-29','2024-03-31']);
 assert.deepEqual(occurrences({...event,StartDate:'2024-02-29',Repeat:'Yearly'},'2024-01-01','2028-12-31'),['2024-02-29','2025-02-28','2026-02-28','2027-02-28','2028-02-29']);
 assert.deepEqual(occurrences({...event,StartDate:'2026-10-12',Repeat:'Weekly',EndDate:'2026-10-25'},'2026-10-13','2026-11-01'),['2026-10-19']);

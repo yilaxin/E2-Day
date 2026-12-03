@@ -468,6 +468,7 @@ TaskColorTests.Run(Test, Check, () => NewFixture(), runRoot);
 QuickTaskColorTests.Run(Test, Check, () => NewFixture(), runRoot);
 LongTermPeriodTests.Run(Test, Check, () => NewFixture(), runRoot);
 TodayExecutionOrderTests.Run(Test, Check, () => NewFixture(), runRoot);
+EventSeriesTests.Run(Test, Check, () => NewFixture());
 
 if (args.Contains("--network"))
 {

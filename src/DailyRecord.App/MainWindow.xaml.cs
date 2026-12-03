@@ -226,6 +226,7 @@ public partial class MainWindow : Window
 
         var left = new StackPanel();
         BuildPeriodDecisions(left);
+        BuildSeriesDecisions(left);
         var eventTitles = _service.EventTitles(today);
         var plan = Ui.Stack(Ui.Text("今天的安排", 12, Ui.Muted, bold: true));
         if (information.Festivals.Length > 0)
@@ -324,6 +325,17 @@ public partial class MainWindow : Window
         if (task.Color != TaskColor.None) badges.Children.Add(ColorStyle.Badge(_service.State.Settings, task.Color));
         if (longTerm) badges.Children.Add(Ui.Badge("长期任务"));
         else if (task.IsEvent) badges.Children.Add(Ui.Badge(Ui.Importance(task.EventImportance), task.EventImportance != EventImportance.Normal));
+        if (_service.SessionLabel(task) is { } sessionLabel)
+        {
+            var badge = Ui.Badge(sessionLabel);
+            badge.ToolTip = sessionLabel;
+            badge.ToolTipOpening += (_, _) =>
+            {
+                var sessions = _service.State.Tasks.Where(t => t.EventId == task.EventId);
+                badge.ToolTip = $"{sessionLabel} · 本段已完成 {sessions.Count(t => t.State == TaskState.Completed)} 次，已取消 {sessions.Count(t => t.State == TaskState.Cancelled)} 次";
+            };
+            badges.Children.Add(badge);
+        }
         if (number is not null && _service.IsViewed(task, _service.Today)) badges.Children.Add(Ui.Badge("已查看"));
         else if (number is not null && task.ScheduledDate > _service.Today) badges.Children.Add(Ui.Badge("提前提醒"));
         var dateLabel = task.ScheduledDate.ToString("M 月 d 日");
@@ -380,6 +392,19 @@ public partial class MainWindow : Window
             }
         }
         AddTypeActions();
+        if (task.IsEvent && _service.State.Events.FirstOrDefault(e => e.Id == task.EventId) is { Series: { Closed: false } } series)
+        {
+            if (task.State == TaskState.Cancelled && !task.ReplacementAppended)
+            {
+                var append = new MenuItem { Header = "在系列末尾追加一次" };
+                append.Click += (_, _) => RunColorChange(() => _service.AppendCancelledSession(task), refresh); menu.Items.Add(append);
+            }
+            if (task.OccurrenceDate == series.EndDate && _service.CanDecideSeries(series))
+            {
+                var renew = new MenuItem { Header = "续排下一轮…" };
+                renew.Click += (_, _) => OpenSeriesRenewal(series, refresh); menu.Items.Add(renew);
+            }
+        }
         if (execution) menu.Items.Add(ExecutionMoveMenu(task));
         if (longTerm && _service.State.Events.FirstOrDefault(e => e.Id == task.EventId) is { EndDate: { } ended } endedDaily && ended <= _service.Today)
         {
@@ -416,18 +441,18 @@ public partial class MainWindow : Window
     private void SaveNewItem(EditDialog dialog)
     {
         if (dialog.Kind == ItemKind.LongTerm) _service.AddLongTermTask(dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.ImportantTask, dialog.Images, dialog.Color, dialog.DurationDays);
-        else if (dialog.Kind == ItemKind.Event) _service.AddEvent(dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.Importance, dialog.Repeat, dialog.Images, dialog.ImportantTask, dialog.Color);
+        else if (dialog.Kind == ItemKind.Event) _service.AddEvent(dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.Importance, dialog.Repeat, dialog.Images, dialog.ImportantTask, dialog.Color, dialog.SessionCount);
         else _service.AddTask(dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.ImportantTask, dialog.Images, dialog.Color);
     }
     private void OpenTaskEditor(DateOnly date, Action? refresh = null)
     {
         var dialog = new EditDialog(this, date, false, service: _service, initialColor: _taskColorFilter);
-        if (ShowItemEditor(dialog) == true) Run(() => SaveNewItem(dialog), refresh);
+        if (ShowItemEditor(dialog) == true) RunColorChange(() => SaveNewItem(dialog), refresh);
     }
     private void OpenEventEditor(DateOnly date, Action? refresh = null)
     {
         var dialog = new EditDialog(this, date, true, service: _service, initialColor: _taskColorFilter);
-        if (ShowItemEditor(dialog) == true) Run(() => SaveNewItem(dialog), refresh);
+        if (ShowItemEditor(dialog) == true) RunColorChange(() => SaveNewItem(dialog), refresh);
     }
     private void EditExisting(TaskItem task, Action? refresh = null, ItemKind? target = null)
     {
@@ -435,10 +460,10 @@ public partial class MainWindow : Window
         var longTerm = _service.IsLongTerm(task);
         var dialog = new EditDialog(this, task.ScheduledDate, task.IsEvent && !longTerm, task, ev, _service.GetNoteImages(task.ImageIds), _service, target);
         if (ShowItemEditor(dialog) != true) return;
-        Run(() =>
+        RunColorChange(() =>
         {
             if (dialog.Kind != _service.KindOf(task))
-                _service.ConvertItem(task, dialog.Kind, dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.ImportantTask, dialog.Importance, dialog.Repeat, dialog.Scope, dialog.Images, dialog.Color, dialog.Kind == ItemKind.LongTerm ? dialog.DurationDays : null);
+                _service.ConvertItem(task, dialog.Kind, dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.ImportantTask, dialog.Importance, dialog.Repeat, dialog.Scope, dialog.Images, dialog.Color, dialog.Kind == ItemKind.LongTerm ? dialog.DurationDays : null, dialog.SessionCount);
             else if (task.State == TaskState.Cancelled)
                 _service.EditTask(task, dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.ImportantTask, dialog.Images);
             else if (longTerm)
@@ -449,7 +474,7 @@ public partial class MainWindow : Window
             }
             else if (task.IsEvent)
             {
-                _service.EditEvent(task, dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.Importance, dialog.Repeat, dialog.Scope, dialog.Images);
+                _service.EditEvent(task, dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.Importance, dialog.Repeat, dialog.Scope, dialog.Images, dialog.SessionCount);
                 if (task.IsImportant != dialog.ImportantTask) _service.ToggleImportant(task);
             }
             else _service.EditTask(task, dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.ImportantTask, dialog.Images);
@@ -463,9 +488,14 @@ public partial class MainWindow : Window
         {
             var ev = _service.State.Events.Single(e => e.Id == task.EventId);
             var scope = EditScope.ThisOccurrence;
+            var append = false;
             if (ev.Repeat != RepeatRule.None)
-            { var dialog = new ScopeDialog(this); if (dialog.ShowDialog() != true) return; scope = dialog.Scope; }
-            Run(() => _service.CancelEvent(task, scope), refresh);
+            {
+                var dialog = new ScopeDialog(this, ev.Series is { Closed: false } && !task.ReplacementAppended);
+                if (dialog.ShowDialog() != true) return;
+                scope = dialog.Scope; append = dialog.Append;
+            }
+            RunColorChange(() => _service.CancelEvent(task, scope, append), refresh);
         }
         else Run(() => _service.CancelTask(task), refresh);
     }
