@@ -8,6 +8,15 @@ internal sealed class EditDialog : Window
 {
     private readonly TextBox _title;
     private readonly TextBox _notes;
+    private readonly TextBox _occurrenceNotes;
+    private readonly TextBlock _notesLabel;
+    private readonly StackPanel _occurrenceFields;
+    private readonly NoteImageEditor _occurrenceImages;
+    public bool HasOccurrenceNotes => _occurrenceFields.Visibility == Visibility.Visible;
+    public NoteDraft? OccurrenceDraft => HasOccurrenceNotes ? new(_occurrenceNotes.Text, _occurrenceImages.Images) : null;
+    public RecurringNoteDraft? RecurringNotes => OccurrenceDraft is { } occurrence && Kind == ItemKind.Event &&
+        (EventSessions.Repeats(Repeat) || _definition is { } ev && EventSessions.Repeats(ev.Repeat))
+        ? new(new(Notes, Images), occurrence) : null;
     private readonly DatePicker _date;
     private readonly ComboBox _kind;
     private readonly ComboBox _importance;
@@ -67,9 +76,17 @@ internal sealed class EditDialog : Window
         _kind = new ComboBox { ItemsSource = new[] { "普通任务", "日历事件", "长期任务" }, SelectedIndex = (int)(initialKind ?? _originalKind), Tag = "item-kind" };
         _heading = Ui.Text("", 23, bold: true);
         _title = new TextBox { Text = task?.Title ?? "", MaxLength = 500, Tag = "task-title" };
-        _notes = new TextBox { Text = task?.Notes ?? "", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 82,
+        var recurring = ev is not null && EventSessions.Repeats(ev.Repeat);
+        var current = recurring && service is not null ? service.SharedNoteForEditor(ev!) : null;
+        var occurrence = task is not null ? service?.EventNotesFor(task)?.Occurrence ?? task.OccurrenceNote : null;
+        _notes = new TextBox { Text = current?.Text ?? task?.Notes ?? "", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 82,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Tag = "item-notes" };
-        _images = new NoteImageEditor(images);
+        _images = new NoteImageEditor(current is null ? images : service!.GetNoteImages(current.ImageIds));
+        _notesLabel = Ui.Label("备注 · 文字与图片（可选）");
+        _occurrenceNotes = new TextBox { Text = occurrence?.Text ?? "", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 66,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Tag = "occurrence-note" };
+        _occurrenceImages = new NoteImageEditor(occurrence is null ? [] : service?.GetNoteImages(occurrence.ImageIds), tagPrefix: "occurrence-") { Tag = "occurrence-images" };
+        _occurrenceFields = Ui.Stack(Ui.Label("这一次的备注"), _occurrenceNotes, _occurrenceImages);
         _date = new DatePicker { SelectedDate = date.ToDateTime(TimeOnly.MinValue), DisplayDateStart = new DateTime(1901, 1, 1),
             DisplayDateEnd = new DateTime(2100, 12, 31), Tag = "item-date" };
         _dateLabel = Ui.Label("日期");
@@ -90,19 +107,19 @@ internal sealed class EditDialog : Window
             _service?.DurationEditStart(_definition) ?? _definition.StartDate : _date.SelectedDate is { } selected ? DateOnly.FromDateTime(selected) : date, days);
         _scopeFields = Ui.Stack(Ui.Label("影响范围"), _scope);
         _limit.SelectedIndex = ev?.Series is null ? 0 : 1;
-        _count.Text = ev?.Series is { } series && task?.OccurrenceDate is { } occurrence
-            ? Math.Max(1, series.Count - EventSessions.Index(ev, occurrence)).ToString() : "8";
+        _count.Text = ev?.Series is { } series && task?.OccurrenceDate is { } occurrenceDay
+            ? Math.Max(1, series.Count - EventSessions.Index(ev, occurrenceDay)).ToString() : "8";
         _seriesFields = Ui.Stack(Ui.Label("安排次数（从本次起）"), _limit, _count);
         _eventFields = Ui.Stack(Ui.Label("事件重要程度 · 决定提前提醒天数"), _importance, Ui.Label("重复规则"), _repeat, _seriesFields);
         var form = Ui.Stack(_heading, Ui.Text("保存前可调整类型，原有内容和历史继续保留。", 12, Ui.Muted),
             Ui.Label("事项类型"), _kind, Ui.Label("标题"), _title, _dateLabel, _date, _scopeFields, _eventFields, _duration, _hint,
-            Ui.Label("颜色分类"), _color, _colorScopeFields, Ui.Label("备注 · 文字与图片（可选）"), _notes, _images, _importantTask,
+            Ui.Label("颜色分类"), _color, _colorScopeFields, _notesLabel, _notes, _images, _occurrenceFields, _importantTask,
             Ui.Text("星标只突出显示，不改变提前提醒日期。", 11, Ui.Muted));
         var cancel = Ui.Button("取消", () => DialogResult = false); cancel.Tag = "item-cancel"; cancel.IsCancel = true;
         var save = Ui.Button("保存", Accept, accent: true); save.Tag = "item-save";
         var actions = Ui.Row(cancel, save); actions.HorizontalAlignment = HorizontalAlignment.Right; actions.Margin = new Thickness(28, 12, 28, 20);
         var layout = new Grid(); layout.RowDefinitions.Add(new RowDefinition()); layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        layout.Children.Add(new ScrollViewer { Content = form, Padding = new Thickness(28, 28, 28, 10), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        layout.Children.Add(new ScrollViewer { Tag = "item-form-scroll", Content = form, Padding = new Thickness(28, 28, 28, 10), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
         Grid.SetRow(actions, 1); layout.Children.Add(actions); Content = layout;
         _kind.SelectionChanged += (_, _) => UpdateHint(); _importance.SelectionChanged += (_, _) => UpdateHint();
         _scope.SelectionChanged += (_, _) => UpdateHint(); _repeat.SelectionChanged += (_, _) => UpdateHint(); _date.SelectedDateChanged += (_, _) => UpdateHint();
@@ -143,6 +160,10 @@ internal sealed class EditDialog : Window
         _seriesFields.IsEnabled = _repeat.IsEnabled;
         _count.Visibility = _limit.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
         _importance.IsEnabled = !archivedEdit;
+        var recurringNotes = Kind == ItemKind.Event && (EventSessions.Repeats(Repeat) || _definition is { } definition && EventSessions.Repeats(definition.Repeat));
+        _notesLabel.Text = recurringNotes ? "系列备注 · 更新未完成和后续场次" : "备注 · 文字与图片（可选）";
+        _occurrenceFields.Visibility = recurringNotes || _task?.OccurrenceNote is not null ||
+            converting && _definition is { } source && EventSessions.Repeats(source.Repeat) ? Visibility.Visible : Visibility.Collapsed;
         var hints = new List<string>();
         if (archivedEdit) hints.Add("归档事项仅修改本条内容，不恢复待办或改动旧重复规则；也可切换成其他类型并保留归档状态。");
         if (converting)
@@ -193,7 +214,7 @@ internal sealed class EditDialog : Window
 
     private void Accept()
     {
-        if (!_images.PendingImport.IsCompleted) { MessageBox.Show(this, "图片还在处理中，请稍等。", "正在添加图片"); return; }
+        if (!_images.PendingImport.IsCompleted || !_occurrenceImages.PendingImport.IsCompleted) { MessageBox.Show(this, "图片还在处理中，请稍等。", "正在添加图片"); return; }
         if (string.IsNullOrWhiteSpace(ItemTitle)) { MessageBox.Show(this, "请填写标题。", "还差一个标题"); _title.Focus(); return; }
         if (_date.SelectedDate is null) { MessageBox.Show(this, "请选择有效日期。", "检查日期"); return; }
         if (Kind == ItemKind.LongTerm && _duration.IsEnabled)

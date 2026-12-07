@@ -33,6 +33,8 @@ Windows desktop task planner, yearly/monthly calendar, recurring events, Chinese
 
 **新增鸿蒙原生版 0.1.1**：独立 ArkTS / ArkUI 应用，手机本机账号、离线任务与备注图片，手动与电脑交换 JSON。已在 Pura 70 / HarmonyOS 6.1 验证。公开构建为未签名 HAP，需用自己的开发者账号和设备签名；个人设备签名包不公开。[构建、签名及日常使用](docs/HARMONY-NATIVE.md)。既有网页手机入口继续使用。
 
+**循环事件双层备注（2.1.18）**。系列备注统一更新今天和未来的待办，本次备注留在对应日期。已完成历史可查看当时的文字和图片。详见[本版说明](docs/RELEASE-v2.1.18.md)。
+
 **循环事件场次（2.1.17）**。每周课程、每月例会等安排支持限定次数。提前预览首末日期，单场改期保留编号，最后一场可续排。详见[本版说明](docs/RELEASE-v2.1.17.md)。
 
 **今日执行顺序（2.1.16）**。拖动今日清单的手柄，或用任务菜单调整先后。自动排序和我的顺序可切换，筛选、跨天和图片分享遵循当前安排。
@@ -75,12 +77,12 @@ Windows desktop task planner, yearly/monthly calendar, recurring events, Chinese
 
 ## 下载与开始使用
 
-Windows 日常版：**2.1.17**，新增循环事件场次与续排，保留原粉紫玻璃风格、硬件加速、统一平滑滚动、自定义热力图区间、统计分享、任务与图文备注，以及约 3.2 秒的大窗口开场。鸿蒙原生版仍为 0.1.1。下方提供对应 Windows 程序包。程序采用免安装、自包含的文件夹发布方式，下载包内已包含所需的 .NET 运行依赖。
+Windows 日常版：**2.1.18**，新增循环事件的系列备注和本次备注，保留原粉紫玻璃风格、硬件加速、统一平滑滚动、自定义热力图区间、统计分享、任务与图文备注，以及约 3.2 秒的大窗口开场。鸿蒙原生版仍为 0.1.1。下方提供对应 Windows 程序包。程序采用免安装、自包含的文件夹发布方式，下载包内已包含所需的 .NET 运行依赖。
 
 | 你的电脑 | 下载文件 |
 | --- | --- |
-| Intel / AMD 处理器的 64 位 Windows 电脑 | [E2-Day-v2.1.17-win-x64.zip](https://github.com/yilaxin/E2-Day/releases/download/v2.1.17/E2-Day-v2.1.17-win-x64.zip) |
-| Snapdragon 等 ARM 处理器的 Windows ARM64 电脑 | [E2-Day-v2.1.17-win-arm64.zip](https://github.com/yilaxin/E2-Day/releases/download/v2.1.17/E2-Day-v2.1.17-win-arm64.zip) |
+| Intel / AMD 处理器的 64 位 Windows 电脑 | [E2-Day-v2.1.18-win-x64.zip](https://github.com/yilaxin/E2-Day/releases/download/v2.1.18/E2-Day-v2.1.18-win-x64.zip) |
+| Snapdragon 等 ARM 处理器的 Windows ARM64 电脑 | [E2-Day-v2.1.18-win-arm64.zip](https://github.com/yilaxin/E2-Day/releases/download/v2.1.18/E2-Day-v2.1.18-win-arm64.zip) |
 
 1. 在 Windows“设置 → 系统 → 关于 → 系统类型”中确认电脑架构，选择对应下载包。
 2. **完整解压**到一个固定文件夹，保留程序旁边的 DLL、图标和 `Data` 文件夹。

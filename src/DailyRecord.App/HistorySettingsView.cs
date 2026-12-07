@@ -33,13 +33,15 @@ public partial class MainWindow
         {
             StopPageScrolling();
             RetirePanelChildren(results);
-            bool Matches(string title, string notes) => title.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase) || notes.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase);
+            var query = _search.Trim();
+            bool Contains(string text) => text.Contains(query, StringComparison.OrdinalIgnoreCase);
+            bool Matches(string title, string notes, EventNote? local = null) => Contains(title) || Contains(notes) || local is not null && Contains(local.Text);
             var searching = !string.IsNullOrWhiteSpace(_search);
-            var tasks = searching ? _service.State.Tasks.Where(t => Matches(t.Title, t.Notes) ||
-                _service.State.Activities.Any(a => a.TaskId == t.Id && !a.Reverted && Matches(a.Title, a.Notes))).ToList()
+            var tasks = searching ? _service.State.Tasks.Where(t => Matches(t.Title, t.Notes, t.OccurrenceNote) ||
+                _service.State.Activities.Any(a => a.TaskId == t.Id && !a.Reverted && Matches(a.Title, a.Notes, a.OccurrenceNote))).ToList()
                 : _service.ForDate(_historyDate);
             if (!_includeArchived) tasks = tasks.Where(t => t.State != TaskState.Cancelled).ToList();
-            var records = searching ? _service.State.Activities.Where(a => !a.Reverted && Matches(a.Title, a.Notes)).OrderByDescending(a => a.At).ToList()
+            var records = searching ? _service.State.Activities.Where(a => !a.Reverted && Matches(a.Title, a.Notes, a.OccurrenceNote)).OrderByDescending(a => a.At).ToList()
                 : _service.ActivitiesFor(_historyDate);
             var completed = _service.State.Tasks.Count(t => t.State == TaskState.Completed && t.CompletedOn == _historyDate);
             var intro = Ui.Text(searching ? $"找到 {tasks.Count} 个事项、{records.Count} 条操作记录" : $"{_historyDate:yyyy 年 M 月 d 日} · 实际完成 {completed} 项", 15, bold: true);
@@ -66,8 +68,9 @@ public partial class MainWindow
         if (record.Color != TaskColor.None) heading.Children.Add(ColorStyle.Badge(_service.State.Settings, record.Color));
         var title = Ui.Text((record.IsImportant ? "★ " : "") + record.Title, 13, bold: record.IsImportant); title.Margin = new Thickness(0, 9, 0, 5);
         var panel = Ui.Stack(heading, title, Ui.Text($"当时原定日期：{record.ScheduledDate:yyyy-MM-dd}", 10, Ui.Muted));
-        if (record.Notes.Length > 0) { var note = Ui.Text(record.Notes, 11, Ui.Muted); note.Margin = new Thickness(0, 6, 0, 0); panel.Children.Add(note); }
-        if (record.ImageIds.Count > 0) panel.Children.Add(NoteGallery(record.ImageIds));
+        AddNoteSection(panel, record.Notes, record.ImageIds, record.OccurrenceNote is null ? null : "当时的系列备注");
+        if (record.OccurrenceNote is { } occurrence)
+            AddNoteSection(panel, occurrence.Text, occurrence.ImageIds, "当时的本次备注");
         return GlassCardBorder.Create(panel, new Thickness(16));
     }
 

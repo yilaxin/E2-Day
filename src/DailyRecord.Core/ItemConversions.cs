@@ -21,7 +21,7 @@ public sealed partial class TaskService
 
     public void ConvertItem(TaskItem selected, ItemKind target, string title, string notes, DateOnly date, bool important,
         EventImportance importance = EventImportance.Normal, RepeatRule repeat = RepeatRule.None,
-        EditScope scope = EditScope.ThisOccurrence, IReadOnlyList<NoteImage>? images = null, TaskColor? color = null, int? durationDays = null, int? sessionCount = null)
+        EditScope scope = EditScope.ThisOccurrence, IReadOnlyList<NoteImage>? images = null, TaskColor? color = null, int? durationDays = null, int? sessionCount = null, NoteDraft? occurrenceNote = null)
     {
         if (!State.Tasks.Contains(selected)) throw new ArgumentException("事项已变化，请重新打开编辑。");
         ArgumentNullException.ThrowIfNull(notes);
@@ -40,6 +40,7 @@ public sealed partial class TaskService
         }
         if (target == ItemKind.Event) EventSessions.SetCount(replacement!, sessionCount);
         var ids = images is null ? [.. selected.ImageIds] : PrepareImages(images);
+        if (occurrenceNote is not null) selected.OccurrenceNote = CaptureNote(occurrenceNote);
         var original = Definition(selected); var anchor = selected.OccurrenceDate;
         if (selected.State == TaskState.Completed) selected.CompletedOrigin ??= CaptureCompletionOrigin(selected);
         if (original is not null && anchor is { } sourceDay)
@@ -72,6 +73,6 @@ public sealed partial class TaskService
             State.Events.Add(replacement);
         }
         selected.ColorOverride = false;
-        EnsureUpcoming(); Save(images);
+        EnsureUpcoming(); Save((images ?? []).Concat(occurrenceNote?.Images ?? []));
     }
 }

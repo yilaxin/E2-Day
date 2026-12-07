@@ -26,10 +26,11 @@ public sealed partial class TaskService
         ConvertItem(task, ItemKind.LongTerm, title, notes, start, important, images: images);
     }
 
-    public void EditLongTerm(TaskItem selected, string title, string notes, bool important, IReadOnlyList<NoteImage>? images = null)
+    public void EditLongTerm(TaskItem selected, string title, string notes, bool important, IReadOnlyList<NoteImage>? images = null, NoteDraft? occurrenceNote = null)
     {
         var ev = LongTermDefinition(selected); ValidateTitle(title);
         var ids = images is null ? selected.ImageIds : PrepareImages(images);
+        if (occurrenceNote is not null) selected.OccurrenceNote = CaptureNote(occurrenceNote);
         ev.Title = title.Trim(); ev.Notes = notes.Trim(); ev.ImageIds = [.. ids]; ev.IsImportant = important;
         foreach (var task in State.Tasks.Where(t => t.EventId == ev.Id && t.ScheduledDate >= Today && t.State == TaskState.Open))
         {
@@ -37,7 +38,7 @@ public sealed partial class TaskService
         }
         if (selected.ScheduledDate == Today && selected.State == TaskState.Completed)
         { selected.Notes = ev.Notes; selected.ImageIds = [.. ids]; }
-        EnsureUpcoming(); Save(images);
+        EnsureUpcoming(); Save((images ?? []).Concat(occurrenceNote?.Images ?? []));
     }
 
     private void SetLongTermImportance(TaskItem selected)

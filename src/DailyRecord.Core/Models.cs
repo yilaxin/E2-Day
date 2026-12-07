@@ -27,6 +27,7 @@ public sealed class SystemClock : IClock
 public sealed class EventDefinition
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public EventSeries? Series { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? NoteSeriesId { get; set; }
     public List<LongTermPeriod> LongTermPeriods { get; set; } = [];
     public TaskColor Color { get; set; }
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
@@ -44,6 +45,7 @@ public sealed class EventDefinition
 
 public sealed class TaskItem
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public EventNote? OccurrenceNote { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool ReplacementAppended { get; set; }
     public TaskColor Color { get; set; }
     public bool ColorOverride { get; set; }
@@ -75,6 +77,7 @@ public sealed record LongTermPeriod(DateOnly Start, DateOnly? End, bool EndConfi
 
 public sealed class ActivityRecord
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public EventNote? OccurrenceNote { get; set; }
     public TaskColor Color { get; set; }
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string TaskId { get; set; } = "";
@@ -164,6 +167,13 @@ public static class StateJson
         if (state.Events.Any(e => e is null) || state.Tasks.Any(t => t is null) ||
             state.Activities.Any(a => a is null) || state.News.Articles.Any(a => a is null))
             throw new InvalidDataException("数据含有空记录。");
+        static void ValidateOccurrenceNote(EventNote? note)
+        {
+            if (note is null) return;
+            if (note.Text is null) throw new InvalidDataException("本次备注文字无效。");
+            NoteImage.ValidateIds(note.ImageIds);
+        }
+
         static bool ValidDate(DateOnly date) => date >= new DateOnly(1901, 1, 1) && date <= new DateOnly(2100, 12, 31);
         if (state.Tasks.Select(t => t.Id).Distinct().Count() != state.Tasks.Count ||
             state.Events.Select(e => e.Id).Distinct().Count() != state.Events.Count ||
@@ -177,6 +187,7 @@ public static class StateJson
                 (!Enum.IsDefined(restore.AppliedColor) || restore.AppliedColor == TaskColor.None || !Enum.IsDefined(restore.PreviousColor)))
                 throw new InvalidDataException("任务分类颜色或恢复信息无效。");
             NoteImage.ValidateIds(task.ImageIds);
+            ValidateOccurrenceNote(task.OccurrenceNote);
             if (task.ConversionSources is null || task.ConversionSources.Any(s => s is null || !events.Contains(s.EventId) || !ValidDate(s.Day)) ||
                 task.ConversionSources.Distinct().Count() != task.ConversionSources.Count ||
                 task.CompletedOrigin is { } origin && (!Enum.IsDefined(origin.Repeat) || origin.EventId is not null && !events.Contains(origin.EventId) ||
@@ -219,6 +230,8 @@ public static class StateJson
                     throw new InvalidDataException("长期任务阶段日期重叠或无效。");
                 previous = period;
             }
+            if (ev.NoteSeriesId is { } key && (!EventSessions.Repeats(ev.Repeat) || !events.Contains(key)))
+                throw new InvalidDataException("系列备注缺少对应事件。");
             if (!Enum.IsDefined(ev.Color)) throw new InvalidDataException("事件分类颜色无效。");
             NoteImage.ValidateIds(ev.ImageIds);
             if (string.IsNullOrWhiteSpace(ev.Id) || string.IsNullOrWhiteSpace(ev.Title) || ev.Notes is null || !ValidDate(ev.StartDate) ||
@@ -234,6 +247,7 @@ public static class StateJson
         foreach (var activity in state.Activities)
         {
             NoteImage.ValidateIds(activity.ImageIds);
+            ValidateOccurrenceNote(activity.OccurrenceNote);
             if (!Enum.IsDefined(activity.Color)) throw new InvalidDataException("历史分类颜色无效。");
         }
         TaskColors.ValidateNames(state.Settings.TaskColorNames);

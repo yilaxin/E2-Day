@@ -92,17 +92,18 @@ public sealed partial class TaskService
         return task;
     }
 
-    public EventDefinition AddEvent(string title, string notes, DateOnly date, EventImportance importance, RepeatRule repeat, IReadOnlyList<NoteImage>? images = null, bool important = false, TaskColor color = TaskColor.None, int? sessionCount = null)
+    public EventDefinition AddEvent(string title, string notes, DateOnly date, EventImportance importance, RepeatRule repeat, IReadOnlyList<NoteImage>? images = null, bool important = false, TaskColor color = TaskColor.None, int? sessionCount = null, NoteDraft? occurrenceNote = null)
     {
         var ev = CreateDefinition(title, notes, date, importance, repeat);
         if (!Enum.IsDefined(color)) throw new ArgumentException("分类颜色无效。");
         EventSessions.SetCount(ev, sessionCount);
         ev.IsImportant = important; ev.Color = color;
         ev.ImageIds = PrepareImages(images);
+        var local = occurrenceNote is null ? null : CaptureNote(occurrenceNote);
         State.Events.Add(ev);
         EnsureUpcoming();
-        EnsureOccurrence(ev, ev.StartDate);
-        Save(images);
+        EnsureOccurrence(ev, ev.StartDate).OccurrenceNote = local;
+        Save((images ?? []).Concat(occurrenceNote?.Images ?? []));
         return ev;
     }
 
@@ -144,6 +145,11 @@ public sealed partial class TaskService
         if (task.State == TaskState.Cancelled) return;
         if (task.State == TaskState.Completed)
         {
+            if (Definition(task) is { } definition && EventSessions.Repeats(definition.Repeat))
+            {
+                task.OccurrenceNote = ResolveEventNotes(task, definition).Occurrence;
+                task.Notes = definition.Notes; task.ImageIds = [.. definition.ImageIds];
+            }
             task.State = TaskState.Open;
             task.CompletedOn = null;
             task.CompletedOrigin = null;
@@ -152,10 +158,10 @@ public sealed partial class TaskService
         }
         else
         {
+            State.Activities.Add(Snapshot(task, ActivityKind.Completed));
             task.State = TaskState.Completed;
             task.CompletedOn = Today;
             task.CompletedOrigin = CaptureCompletionOrigin(task);
-            State.Activities.Add(Snapshot(task, ActivityKind.Completed));
         }
         Save();
     }
@@ -169,14 +175,19 @@ public sealed partial class TaskService
 
     private void CancelWithoutSave(TaskItem task, string reason)
     {
+        State.Activities.Add(Snapshot(task, ActivityKind.Cancelled));
         task.State = TaskState.Cancelled;
         task.ArchiveReason = reason;
-        State.Activities.Add(Snapshot(task, ActivityKind.Cancelled));
     }
 
     public void RestoreTask(TaskItem task)
     {
         if (task.State != TaskState.Cancelled) return;
+        if (Definition(task) is { } definition && EventSessions.Repeats(definition.Repeat))
+        {
+            task.OccurrenceNote = ResolveEventNotes(task, definition).Occurrence;
+            task.Notes = definition.Notes; task.ImageIds = [.. definition.ImageIds];
+        }
         task.State = TaskState.Open;
         task.ArchiveReason = "";
         task.HasOverride = true;
@@ -185,25 +196,31 @@ public sealed partial class TaskService
         Save();
     }
 
-    public void EditTask(TaskItem task, string title, string notes, DateOnly date, bool important, IReadOnlyList<NoteImage>? images = null)
+    public void EditTask(TaskItem task, string title, string notes, DateOnly date, bool important, IReadOnlyList<NoteImage>? images = null, NoteDraft? occurrenceNote = null)
     {
         ValidateTitle(title);
         var ids = images is null ? task.ImageIds : PrepareImages(images);
+        if (occurrenceNote is not null) task.OccurrenceNote = CaptureNote(occurrenceNote);
         task.Title = title.Trim();
         task.Notes = notes.Trim();
         task.ImageIds = [.. ids];
         task.ScheduledDate = date;
         task.IsImportant = important;
         task.HasOverride = task.IsEvent;
-        Save(images);
+        Save((images ?? []).Concat(occurrenceNote?.Images ?? []));
     }
 
     public void EditEvent(TaskItem selected, string title, string notes, DateOnly date,
-        EventImportance importance, RepeatRule repeat, EditScope scope, IReadOnlyList<NoteImage>? images = null, int? sessionCount = null)
+        EventImportance importance, RepeatRule repeat, EditScope scope, IReadOnlyList<NoteImage>? images = null, int? sessionCount = null, RecurringNoteDraft? recurringNotes = null)
     {
         var old = State.Events.Single(e => e.Id == selected.EventId);
         if (old.Series is { Closed: true } && scope == EditScope.ThisAndFuture)
             throw new ArgumentException("这一轮已结束，可单独编辑本场。");
+        var local = recurringNotes is null ? null : CaptureNote(recurringNotes.Occurrence);
+        var shared = recurringNotes is null ? null : CaptureNote(recurringNotes.Series);
+        var wasRecurring = EventSessions.Repeats(old.Repeat);
+        var historical = wasRecurring && recurringNotes is not null && selected.State != TaskState.Open
+            ? ResolveEventNotes(selected, old).Shared : null;
         if (selected.State == TaskState.Completed) selected.CompletedOrigin ??= CaptureCompletionOrigin(selected);
         var replacement = CreateDefinition(title, notes, date, importance,
             old.Repeat != RepeatRule.None && scope == EditScope.ThisOccurrence ? RepeatRule.None : repeat);
@@ -214,6 +231,26 @@ public sealed partial class TaskService
             replacement.StartDate = preview.StartDate; replacement.LunarMonth = preview.LunarMonth; replacement.LunarDay = preview.LunarDay;
             var offset = old.Series is { } prior ? prior.Offset + EventSessions.Index(old, selected.OccurrenceDate!.Value) : 0;
             EventSessions.SetCount(replacement, count, offset, old.Repeat == RepeatRule.None ? null : old.Id, preview.Series!.NominalDay);
+        }
+        if (wasRecurring && EventSessions.Repeats(replacement.Repeat)) replacement.NoteSeriesId = NoteSeriesKey(old);
+        // Editing just the two notes uses the existing occurrence and schedule.
+        var remaining = old.Series is { } priorSeries && selected.OccurrenceDate is { } originalDate
+            ? priorSeries.Count - EventSessions.Index(old, originalDate) : (int?)null;
+        var noteOnly = recurringNotes is not null && wasRecurring && date == selected.ScheduledDate &&
+            title.Trim() == selected.Title && importance == selected.EventImportance &&
+            (scope == EditScope.ThisOccurrence || repeat == old.Repeat && sessionCount == remaining);
+        if (shared is not null && wasRecurring && !SameNote(shared, SharedNoteForEditor(old))) UpdateSharedNote(old, shared);
+        if (shared is not null)
+        {
+            replacement.Notes = shared.Text; replacement.ImageIds = [.. shared.ImageIds];
+        }
+        if (noteOnly)
+        {
+            var effective = historical ?? new EventNote(old.Notes, old.ImageIds);
+            selected.Notes = effective.Text; selected.ImageIds = [.. effective.ImageIds];
+            selected.OccurrenceNote = local;
+            Save(recurringNotes!.Series.Images.Concat(recurringNotes.Occurrence.Images));
+            return;
         }
         replacement.IsImportant = old.IsImportant;
         replacement.Color = old.Color;
@@ -229,7 +266,7 @@ public sealed partial class TaskService
             old.IsImportant = replacement.IsImportant;
             old.LunarMonth = replacement.LunarMonth;
             old.LunarDay = replacement.LunarDay;
-            old.EndDate = replacement.EndDate; old.Series = replacement.Series;
+            old.EndDate = replacement.EndDate; old.Series = replacement.Series; old.NoteSeriesId = replacement.NoteSeriesId;
             selected.OccurrenceDate = replacement.StartDate;
             ApplyDefinition(selected, old, replacement.StartDate);
         }
@@ -258,19 +295,38 @@ public sealed partial class TaskService
             }
             foreach (var task in State.Tasks.Where(t => t.EventId == old.Id && t.Id != selected.Id &&
                 t.OccurrenceDate >= anchor && t.State == TaskState.Open))
-                CancelWithoutSave(task, "重复安排已更新");
+            {
+                if (recurringNotes is not null && EventSessions.Repeats(replacement.Repeat) &&
+                    task.OccurrenceDate is { } occurrence && occurrence != replacement.StartDate &&
+                    Recurrence.Between(replacement, occurrence, occurrence).Any())
+                {
+                    var notesForTask = ResolveEventNotes(task, old);
+                    task.EventId = replacement.Id;
+                    task.OccurrenceNote = notesForTask.Occurrence;
+                    if (!task.HasOverride) ApplyDefinition(task, replacement, occurrence);
+                }
+                else CancelWithoutSave(task, "重复安排已更新");
+            }
             selected.EventId = replacement.Id;
             selected.OccurrenceDate = replacement.StartDate;
             selected.HasOverride = false;
             ApplyDefinition(selected, replacement, replacement.StartDate);
         }
-        if (selected.State != TaskState.Open && images is not null)
+        if (recurringNotes is not null)
+        {
+            selected.OccurrenceNote = local;
+            if (historical is not null)
+            {
+                selected.Notes = historical.Text; selected.ImageIds = [.. historical.ImageIds];
+            }
+        }
+        else if (selected.State != TaskState.Open && images is not null)
         {
             // The task's current notes can change; activity snapshots keep the original images.
             selected.Notes = notes.Trim(); selected.ImageIds = [.. replacement.ImageIds];
         }
         EnsureUpcoming();
-        Save(images);
+        Save(recurringNotes is null ? images : recurringNotes.Series.Images.Concat(recurringNotes.Occurrence.Images));
     }
 
     private static void ApplyDefinition(TaskItem task, EventDefinition ev, DateOnly date)
@@ -463,11 +519,18 @@ public sealed partial class TaskService
     public static string OccurrenceId(string eventId, DateOnly day) => Convert.ToHexString(
         System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(eventId + ":" + day.ToString("yyyy-MM-dd"))))[..32].ToLowerInvariant();
 
-    private ActivityRecord Snapshot(TaskItem task, ActivityKind kind) => new()
+    private ActivityRecord Snapshot(TaskItem task, ActivityKind kind)
     {
-        TaskId = task.Id, Kind = kind, Day = Today, At = _clock.Now,
-        Title = task.Title, Notes = task.Notes, ImageIds = [.. task.ImageIds], ScheduledDate = task.ScheduledDate, IsImportant = task.IsImportant, Color = task.Color
-    };
+        var notes = EventNotesFor(task);
+        return new()
+        {
+            TaskId = task.Id, Kind = kind, Day = Today, At = _clock.Now,
+            Title = task.Title, Notes = notes?.Shared.Text ?? task.Notes,
+            ImageIds = [.. (notes?.Shared.ImageIds ?? task.ImageIds)],
+            OccurrenceNote = notes is { } pair ? new(pair.Occurrence.Text, [.. pair.Occurrence.ImageIds]) : null,
+            ScheduledDate = task.ScheduledDate, IsImportant = task.IsImportant, Color = task.Color
+        };
+    }
     public IReadOnlyList<NoteImage> GetNoteImages(IEnumerable<string> ids) => _store.GetNoteImages(ids);
     public void ExportBackup(string path) => _store.ExportBackup(path, State);
 

@@ -20,6 +20,7 @@ internal static partial class SmokeTest
         await VerifyQuickTaskColors(holidays, outputDirectory);
         await VerifyLongTermPeriods(holidays, outputDirectory);
         await VerifyEventSeries(holidays, outputDirectory);
+        await VerifyEventNotes(holidays, outputDirectory);
         await VerifyExecutionOrder(holidays, outputDirectory);
         await VerifyPageResourceLifecycle(outputDirectory);
         await StartupSmokeTest.Run(outputDirectory);

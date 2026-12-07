@@ -168,8 +168,10 @@ public partial class MainWindow
             MinHeight = 400, WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         var root = new StackPanel { Margin = new Thickness(26) };
+        var scroller = new ScrollViewer { Content = root };
         void Render()
         {
+            var offset = scroller.VerticalOffset;
             root.Children.Clear(); var info = _holidays.ForDay(date);
             root.Children.Add(Ui.Text(date.ToString("M 月 d 日 · dddd", CultureInfo.GetCultureInfo("zh-CN")), 25, bold: true));
             var subtitle = Ui.Text($"{info.Lunar} · {info.WorkStatus}\n{info.Festivals}", 12, Ui.Muted);
@@ -185,8 +187,9 @@ public partial class MainWindow
                 root.Children.Add(Ui.Label("当日操作记录"));
                 foreach (var record in records) root.Children.Add(ActivityRow(record));
             }
+            scroller.ScrollToVerticalOffset(offset);
         }
-        dialog.Content = new ScrollViewer { Content = root }; Render(); dialog.ShowDialog();
+        dialog.Content = scroller; Render(); dialog.ShowDialog();
         if (_page == PageKind.Year) RefreshPage();
     }
 }

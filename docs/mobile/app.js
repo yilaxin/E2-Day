@@ -7,7 +7,7 @@ const today=()=>dateString(new Date());
 const addDays=(value,days)=>{const d=dayDate(value);d.setDate(d.getDate()+days);return dateString(d);};
 const uuid=()=>crypto.randomUUID().replaceAll('-','');
 const emptyState=()=>({SchemaVersion:2,Events:[],Tasks:[],Activities:[],Settings:{NormalDays:0,ImportantDays:3,VeryImportantDays:7},News:{FetchedAt:null,Articles:[]}});
-export const imageIds=state=>[...new Set([...state.Tasks,...state.Events,...state.Activities].flatMap(record=>record.ImageIds||[]))];
+export const imageIds=state=>[...new Set([...state.Tasks,...state.Events,...state.Activities].flatMap(record=>[...(record.ImageIds||[]),...(record.OccurrenceNote?.ImageIds||[])]))];
 export const portableHash=async backup=>digest(backup.Payload+'\n'+backup.Images.map(image=>image.Id).sort().join('\n'));
 
 export class ProfileWriter{
@@ -31,9 +31,11 @@ export function validateMobileState(state){
  for(const task of state.Tasks){const restore=task?.QuickColorRestore;if(restore!=null&&(!colors.includes(restore.AppliedColor)||restore.AppliedColor==='None'||!colors.includes(restore.PreviousColor)||typeof restore.PreviousOverride!=='boolean'))fail();}
  for(const collection of [state.Tasks,state.Events,state.Activities])if(collection.some(row=>!row||typeof row.Id!=='string'||!row.Id)||new Set(collection.map(row=>row.Id)).size!==collection.length)fail();
  for(const row of records)if(typeof row.Title!=='string'||!row.Title.trim()||typeof row.Notes!=='string'||!Array.isArray(row.ImageIds)||row.ImageIds.length>8||new Set(row.ImageIds).size!==row.ImageIds.length||row.ImageIds.some(id=>typeof id!=='string'||! /^[A-F0-9]{64}$/.test(id)))fail();
+ const validNoteImages=ids=>Array.isArray(ids)&&ids.length<=8&&new Set(ids).size===ids.length&&ids.every(id=>typeof id==='string'&&/^[A-F0-9]{64}$/.test(id));
+ for(const row of [...state.Tasks,...state.Activities])if(row.OccurrenceNote!=null&&(typeof row.OccurrenceNote.Text!=='string'||!validNoteImages(row.OccurrenceNote.ImageIds)))fail();
  const events=new Set(state.Events.map(row=>row.Id)),tasks=new Set(state.Tasks.map(row=>row.Id)),occurrencesSeen=new Set();
  for(const row of state.Events)if(!validDate(row.StartDate)||!['Normal','Important','VeryImportant'].includes(row.Importance)||!['None','Weekly','Monthly','Yearly','LunarYearly','Daily'].includes(row.Repeat)||row.Repeat==='LunarYearly'&&(!Number.isInteger(row.LunarMonth)||row.LunarMonth<1||row.LunarMonth>12||!Number.isInteger(row.LunarDay)||row.LunarDay<1||row.LunarDay>30))fail();
- for(const ev of state.Events){const s=ev.Series;if(s!=null&&(!['Weekly','Monthly','Yearly','LunarYearly'].includes(ev.Repeat)||!Number.isInteger(s.Count)||s.Count<1||s.Count>11000||!Number.isInteger(s.Offset)||s.Offset<0||s.Offset+s.Count>11000||!Number.isInteger(s.NominalDay)||s.NominalDay<1||s.NominalDay>31||typeof s.Closed!=='boolean'||!validDate(ev.EndDate)))fail();if(ev.LongTermPeriods!==undefined&&(!Array.isArray(ev.LongTermPeriods)||ev.LongTermPeriods.length>2000||ev.Repeat!=='Daily'&&ev.LongTermPeriods.length))fail();let prior=null;for(const p of ev.LongTermPeriods||[]){if(!p||!validDate(p.Start)||p.Start<ev.StartDate||typeof p.EndConfirmed!=='boolean'||p.End!=null&&(!validDate(p.End)||p.End<p.Start&&!p.EndConfirmed)||prior&&(prior.End==null||prior.End>=p.Start))fail();prior=p;}}
+ for(const ev of state.Events){if(ev.NoteSeriesId!=null&&(!events.has(ev.NoteSeriesId)||!isRecurringEvent(ev)))fail();const s=ev.Series;if(s!=null&&(!['Weekly','Monthly','Yearly','LunarYearly'].includes(ev.Repeat)||!Number.isInteger(s.Count)||s.Count<1||s.Count>11000||!Number.isInteger(s.Offset)||s.Offset<0||s.Offset+s.Count>11000||!Number.isInteger(s.NominalDay)||s.NominalDay<1||s.NominalDay>31||typeof s.Closed!=='boolean'||!validDate(ev.EndDate)))fail();if(ev.LongTermPeriods!==undefined&&(!Array.isArray(ev.LongTermPeriods)||ev.LongTermPeriods.length>2000||ev.Repeat!=='Daily'&&ev.LongTermPeriods.length))fail();let prior=null;for(const p of ev.LongTermPeriods||[]){if(!p||!validDate(p.Start)||p.Start<ev.StartDate||typeof p.EndConfirmed!=='boolean'||p.End!=null&&(!validDate(p.End)||p.End<p.Start&&!p.EndConfirmed)||prior&&(prior.End==null||prior.End>=p.Start))fail();prior=p;}}
  if(state.Settings.CalendarView!==undefined&&!['All','HideLongTerm','Plain'].includes(state.Settings.CalendarView)||state.Settings.PreviousCalendarView!==undefined&&!['All','HideLongTerm'].includes(state.Settings.PreviousCalendarView))fail();
  const execution=state.Settings.ExecutionPlan;
  if(execution!=null&&(!validDate(execution.Day)||typeof execution.Manual!=='boolean'||!Array.isArray(execution.TaskIds)||
@@ -131,26 +133,51 @@ export function resolveImport(plan,choices){
 }
 export function visible(task,day,state){const event=state.Events.find(e=>e.Id===task.EventId);if(event?.Repeat==='Daily')return task.State==='Open'&&task.ScheduledDate===day&&occurrences(event,day,day).length>0;const lead=state.Settings[`${task.EventImportance==='Normal'?'Normal':task.EventImportance==='Important'?'Important':'VeryImportant'}Days`]||0;return task.State==='Open'&&(task.EventId?addDays(task.ScheduledDate,-lead):task.ScheduledDate)<=day;}
 function sorted(tasks){return [...tasks].sort((a,b)=>Number(b.IsImportant)-Number(a.IsImportant)||a.ScheduledDate.localeCompare(b.ScheduledDate)||a.CreatedAt.localeCompare(b.CreatedAt));}
+const isRecurringEvent=event=>['Weekly','Monthly','Yearly','LunarYearly'].includes(event?.Repeat);
+const taskEvent=(state,task)=>state.Events.find(e=>e.Id===task.EventId&&isRecurringEvent(e));
+export function taskNotes(state,task){
+ const event=taskEvent(state,task),stored={Text:task.Notes,ImageIds:task.ImageIds};
+ if(task.OccurrenceNote)return {shared:task.State==='Open'&&event?{Text:event.Notes,ImageIds:event.ImageIds}:stored,local:task.OccurrenceNote};
+ if(!event)return {shared:stored,local:null};
+ const inherited=task.Notes===event.Notes;
+ const shared=task.State==='Open'?{Text:event.Notes,ImageIds:event.ImageIds}:
+  {Text:inherited?task.Notes:'',ImageIds:task.ImageIds.filter(id=>event.ImageIds.includes(id))};
+ return {shared,local:{Text:inherited?'':task.Notes,ImageIds:task.ImageIds.filter(id=>!event.ImageIds.includes(id))}};
+}
+function refreshOpenEventNote(state,task){
+ const event=taskEvent(state,task);
+ if(!event)return;
+ task.OccurrenceNote=taskNotes(state,task).local;
+ task.Notes=event.Notes;
+ task.ImageIds=[...event.ImageIds];
+}
 function taskRow(task){
  const card=node('article',{class:`task ${task.State==='Completed'?'completed':''}`});
  card.append(btn(task.State==='Completed'?'✓':'',()=>toggle(task.Id),'check '+(task.State==='Completed'?'done':'')));card.firstChild.setAttribute('aria-label',task.State==='Completed'?'撤销完成':'标记完成');
  const content=node('div',{class:'task-content'},node('div',{class:'task-title'},task.Title));
  content.append(btn('编辑',()=>taskEditor(task.Id),'quiet'));content.lastChild.style.float='right';content.lastChild.style.fontSize='10px';content.lastChild.style.padding='2px 0';
- if(task.Notes)content.append(node('div',{class:'task-notes'},task.Notes));
+ const notes=taskNotes(profile.State,task);
  const longTerm=profile.State.Events.find(e=>e.Id===task.EventId&&e.Repeat==='Daily');
  const metadata=node('div',{class:'task-meta'},node('span',{},task.ScheduledDate),node('span',{},longTerm?'长期任务':task.EventId?'日历事件':'日常任务'));content.append(metadata);
  if(longTerm&&(!longTerm.EndDate||longTerm.EndDate>=today()))content.append(btn('结束长期任务',()=>edit(state=>endLongTerm(state,task.Id)),'quiet danger'));
- if(task.ImageIds.length){const images=node('div',{class:'task-images'});content.append(images);for(const id of task.ImageIds){const owner=profile.Id;void get('images',`${owner}/${id}`).then(blob=>{if(!blob||!images.isConnected)return;const url=URL.createObjectURL(blob);objectUrls.push(url);images.append(node('img',{src:url,alt:'备注图片',onclick:()=>preview(blob)}));});}}
+ function addNote(note,label){
+ if(!note||(note.Text===''&&!note.ImageIds.length))return;
+ if(label)content.append(node('div',{class:'task-meta'},label));
+ if(note.Text)content.append(node('div',{class:'task-notes'},note.Text));
+ if(note.ImageIds.length){const images=node('div',{class:'task-images'});content.append(images);for(const id of note.ImageIds){const owner=profile.Id;void get('images',`${owner}/${id}`).then(blob=>{if(!blob||!images.isConnected)return;const url=URL.createObjectURL(blob);objectUrls.push(url);images.append(node('img',{src:url,alt:'备注图片',onclick:()=>preview(blob)}));});}}
+ }
+ addNote(notes.shared,notes.local&&taskEvent(profile.State,task)?'系列备注':'');
+ addNote(notes.local,'这一次的备注');
  card.append(content,btn(task.IsImportant?'★':'☆',()=>edit(state=>{const t=state.Tasks.find(t=>t.Id===task.Id);t.IsImportant=!t.IsImportant;}),'star'));return card;
 }
-function snapshot(state,task,kind,day=today()){state.Activities.push({Id:uuid(),TaskId:task.Id,Kind:kind,Day:day,At:new Date().toISOString(),Title:task.Title,Notes:task.Notes,ImageIds:[...task.ImageIds],ScheduledDate:task.ScheduledDate,IsImportant:task.IsImportant,Color:task.Color||'None',Reverted:false});}
+function snapshot(state,task,kind,day=today()){const notes=taskNotes(state,task);state.Activities.push({Id:uuid(),TaskId:task.Id,Kind:kind,Day:day,At:new Date().toISOString(),Title:task.Title,Notes:notes.shared.Text,ImageIds:[...notes.shared.ImageIds],...(notes.local?{OccurrenceNote:clone(notes.local)}:{}),ScheduledDate:task.ScheduledDate,IsImportant:task.IsImportant,Color:task.Color||'None',Reverted:false});}
 export function endLongTerm(state,id,day=today()){
  const selected=state.Tasks.find(t=>t.Id===id),event=state.Events.find(e=>e.Id===selected?.EventId&&e.Repeat==='Daily');
  if(!event)throw new Error('这不是长期任务。');if(event.EndDate&&event.EndDate<day)return;event.EndDate=addDays(day,-1);
  for(const task of state.Tasks.filter(t=>t.EventId===event.Id&&t.State==='Open'&&t.ScheduledDate>=day)){task.State='Cancelled';task.ArchiveReason='长期任务已结束';snapshot(state,task,'Cancelled',day);}
  snapshot(state,selected,'Ended',day);
 }
-async function toggle(id){await edit(state=>{const task=state.Tasks.find(task=>task.Id===id);if(task.State==='Cancelled')return;if(task.State==='Completed'){task.State='Open';task.CompletedOn=null;task.CompletedOrigin=null;for(const activity of state.Activities.filter(a=>a.TaskId===id&&a.Kind==='Completed'))activity.Reverted=true;}else{task.State='Completed';task.CompletedOn=today();task.CompletedOrigin=completionOrigin(state,task);snapshot(state,task,'Completed');}});}
+async function toggle(id){await edit(state=>{const task=state.Tasks.find(task=>task.Id===id);if(task.State==='Cancelled')return;if(task.State==='Completed'){refreshOpenEventNote(state,task);task.State='Open';task.CompletedOn=null;task.CompletedOrigin=null;for(const activity of state.Activities.filter(a=>a.TaskId===id&&a.Kind==='Completed'))activity.Reverted=true;}else{refreshOpenEventNote(state,task);task.State='Completed';task.CompletedOn=today();task.CompletedOrigin=completionOrigin(state,task);snapshot(state,task,'Completed');}});}
 function render(){
  for(const url of objectUrls)URL.revokeObjectURL(url);objectUrls=[];
  const root=$('#app');root.replaceChildren(node('header',{class:'top'},node('a',{class:'brand',href:'./'},'E²',node('span',{},'Day')),node('span',{class:'edition'},'探索每一天')));
@@ -208,17 +235,18 @@ function accountView(main){
 }
 async function lockAccount(){await profileWriter.tail;await put('kv','active',null);profile=null;render();window.scrollTo(0,0);}
 async function taskEditor(id,date=today()){
- const original=id?profile.State.Tasks.find(t=>t.Id===id):null,dialog=$('#editor'),images=[...(original?.ImageIds||[])];editorUrls.forEach(URL.revokeObjectURL);editorUrls=[];
+ const original=id?profile.State.Tasks.find(t=>t.Id===id):null,dialog=$('#editor');
+ const note=original?taskNotes(profile.State,original):null, editable=note?.local??note?.shared,images=[...(editable?.ImageIds||[])];editorUrls.forEach(URL.revokeObjectURL);editorUrls=[];
  dialog.replaceChildren(node('h2',{},original?'修改这件事':'记一件事'),paragraph(original?.EventId?'修改仅影响这次事件，后续重复规则可在电脑上调整。':'留下一点想法，慢慢完成。'));
- const title=node('input',{value:original?.Title||'',maxlength:500,required:true,placeholder:'想做什么？'}),notes=node('textarea',{maxlength:50000,placeholder:'备注、想法或需要准备的东西'},original?.Notes||''),scheduled=node('input',{type:'date',value:original?.ScheduledDate||date,min:'1901-01-01',max:'2100-12-31'}),important=node('input',{type:'checkbox',checked:original?.IsImportant||false}),gallery=node('div',{class:'editor-images'}),error=node('p',{class:'error'}),picker=node('input',{type:'file',accept:'image/png,image/jpeg,image/webp,image/heic',multiple:true,hidden:true});
- dialog.append(node('label',{},'标题'),title,node('label',{},'原定日期'),scheduled,node('label',{},'备注'),notes,node('label',{class:'checkbox'},important,'标为重要'),node('label',{},'备注图片 · 最多 8 张'),gallery);
+ const title=node('input',{value:original?.Title||'',maxlength:500,required:true,placeholder:'想做什么？'}),notes=node('textarea',{maxlength:50000,placeholder:'备注、想法或需要准备的东西'},editable?.Text||''),scheduled=node('input',{type:'date',value:original?.ScheduledDate||date,min:'1901-01-01',max:'2100-12-31'}),important=node('input',{type:'checkbox',checked:original?.IsImportant||false}),gallery=node('div',{class:'editor-images'}),error=node('p',{class:'error'}),picker=node('input',{type:'file',accept:'image/png,image/jpeg,image/webp,image/heic',multiple:true,hidden:true});
+ dialog.append(node('label',{},'标题'),title,node('label',{},'原定日期'),scheduled,node('label',{},note?.local?'这一次的备注':'备注'),notes,node('label',{class:'checkbox'},important,'标为重要'),node('label',{},'备注图片 · 最多 8 张'),gallery);
  if(original&&profile.State.Events.some(e=>e.Id===original.EventId&&e.Repeat==='Daily'))scheduled.disabled=true;
  const owner=profile.Id;
  async function showImages(){editorUrls.forEach(URL.revokeObjectURL);editorUrls=[];gallery.replaceChildren();for(const id of images){const blob=await get('images',`${owner}/${id}`);if(!blob)continue;const url=URL.createObjectURL(blob);editorUrls.push(url);gallery.append(node('div',{class:'editor-image'},node('img',{src:url,alt:'待保存备注图片'}),btn('移除',()=>{images.splice(images.indexOf(id),1);void showImages();})));}}
  let importing=false;const upload=btn('＋ 添加图片',()=>picker.click());dialog.append(upload,picker,error);
  picker.addEventListener('change',async()=>{importing=true;upload.disabled=true;try{for(const file of picker.files){if(images.length>=8)throw new Error('每则备注最多 8 张图片。');const blob=await imagePNG(file),id=hex(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()));await put('images',`${owner}/${id}`,blob);if(!images.includes(id))images.push(id);}await showImages();}catch(ex){error.textContent=ex.message;}finally{importing=false;upload.disabled=false;picker.value='';}});
- const saveButton=btn('保存',async()=>{if(importing)throw new Error('图片还在处理，请稍等。');if(!title.value.trim())throw new Error('请填写标题。');if(scheduled.value<'1901-01-01'||scheduled.value>'2100-12-31')throw new Error('请选择 1901 至 2100 年的有效日期。');if(profile.Id!==owner)throw new Error('账号已切换，请重新打开编辑。');await edit(state=>{if(original){const task=state.Tasks.find(t=>t.Id===id);Object.assign(task,{Title:title.value.trim(),Notes:notes.value.trim(),ScheduledDate:scheduled.value,IsImportant:important.checked,ImageIds:[...images],HasOverride:!!task.EventId});}else state.Tasks.push({Id:uuid(),EventId:null,OccurrenceDate:null,ScheduledDate:scheduled.value,OriginalScheduledDate:scheduled.value,Title:title.value.trim(),Notes:notes.value.trim(),ImageIds:[...images],EventImportance:'Normal',IsImportant:important.checked,HasOverride:false,State:'Open',CreatedAt:new Date().toISOString(),CompletedOn:null,ArchiveReason:''});});dialog.close();},'primary');
- dialog.append(node('div',{class:'actions'},btn('取消',()=>dialog.close()),saveButton));if(original)dialog.append(btn(original.State==='Cancelled'?'恢复任务':'取消任务',async()=>{await edit(state=>{const task=state.Tasks.find(t=>t.Id===id);if(task.State==='Cancelled'){task.State='Open';task.ArchiveReason='';task.HasOverride=true;state.Activities.filter(a=>a.TaskId===id&&a.Kind==='Cancelled').forEach(a=>a.Reverted=true);}else if(task.State==='Open'){task.State='Cancelled';task.ArchiveReason='已取消';snapshot(state,task,'Cancelled');}});dialog.close();},'quiet danger'));
+ const saveButton=btn('保存',async()=>{if(importing)throw new Error('图片还在处理，请稍等。');if(!title.value.trim())throw new Error('请填写标题。');if(scheduled.value<'1901-01-01'||scheduled.value>'2100-12-31')throw new Error('请选择 1901 至 2100 年的有效日期。');if(profile.Id!==owner)throw new Error('账号已切换，请重新打开编辑。');await edit(state=>{if(original){const task=state.Tasks.find(t=>t.Id===id);const currentNotes=taskNotes(state,task);if(currentNotes.local){task.Notes=currentNotes.shared.Text;task.ImageIds=[...currentNotes.shared.ImageIds];task.OccurrenceNote={Text:notes.value.trim(),ImageIds:[...images]};}else{task.Notes=notes.value.trim();task.ImageIds=[...images];}Object.assign(task,{Title:title.value.trim(),ScheduledDate:scheduled.value,IsImportant:important.checked,HasOverride:!!task.EventId});}else state.Tasks.push({Id:uuid(),EventId:null,OccurrenceDate:null,ScheduledDate:scheduled.value,OriginalScheduledDate:scheduled.value,Title:title.value.trim(),Notes:notes.value.trim(),ImageIds:[...images],EventImportance:'Normal',IsImportant:important.checked,HasOverride:false,State:'Open',CreatedAt:new Date().toISOString(),CompletedOn:null,ArchiveReason:''});});dialog.close();},'primary');
+ dialog.append(node('div',{class:'actions'},btn('取消',()=>dialog.close()),saveButton));if(original)dialog.append(btn(original.State==='Cancelled'?'恢复任务':'取消任务',async()=>{await edit(state=>{const task=state.Tasks.find(t=>t.Id===id);if(task.State==='Cancelled'){refreshOpenEventNote(state,task);task.State='Open';task.ArchiveReason='';task.HasOverride=true;state.Activities.filter(a=>a.TaskId===id&&a.Kind==='Cancelled').forEach(a=>a.Reverted=true);}else if(task.State==='Open'){refreshOpenEventNote(state,task);task.State='Cancelled';task.ArchiveReason='已取消';snapshot(state,task,'Cancelled');}});dialog.close();},'quiet danger'));
  await showImages();dialog.showModal();title.focus();
 }
 async function imagePNG(file){

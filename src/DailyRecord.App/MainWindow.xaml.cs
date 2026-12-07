@@ -349,9 +349,12 @@ public partial class MainWindow : Window
         {
             var progress = Ui.Text(ProgressText(daily, task.OccurrenceDate), 10, Ui.Muted); progress.Margin = new Thickness(0, 6, 0, 0); progress.Tag = "period-progress:" + task.Id; left.Children.Add(progress);
         }
-        if (!string.IsNullOrWhiteSpace(task.Notes))
-        { var note = Ui.Text(task.Notes, 11, Ui.Muted); note.MaxHeight = 44; note.TextTrimming = TextTrimming.CharacterEllipsis; note.Margin = new Thickness(0, 6, 0, 0); left.Children.Add(note); }
-        if (task.ImageIds.Count > 0) left.Children.Add(NoteGallery(task.ImageIds));
+        if (_service.EventNotesFor(task) is { } eventNotes)
+        {
+            AddNoteSection(left, eventNotes.Shared.Text, eventNotes.Shared.ImageIds, task.IsEvent && !longTerm ? "系列备注" : "备注", compact: true);
+            AddNoteSection(left, eventNotes.Occurrence.Text, eventNotes.Occurrence.ImageIds, "这一次的备注", compact: true);
+        }
+        else AddNoteSection(left, task.Notes, task.ImageIds, compact: true);
         content.Children.Add(left);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
         actions.Children.Add(QuickTaskColorButton(task, refresh));
@@ -436,12 +439,36 @@ public partial class MainWindow : Window
         };
     }
 
+    private void AddNoteSection(StackPanel panel, string text, List<string> imageIds, string? label = null, bool compact = false)
+    {
+        if (string.IsNullOrWhiteSpace(text) && imageIds.Count == 0) return;
+        if (label is not null)
+        {
+            var heading = Ui.Text(label, 10, Ui.Accent, bold: true);
+            heading.Margin = new Thickness(0, 7, 0, 0);
+            panel.Children.Add(heading);
+        }
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            var note = Ui.Text(text, 11, Ui.Muted);
+            note.Margin = new Thickness(0, label is null ? 6 : 2, 0, 0);
+            if (compact)
+            {
+                note.MaxHeight = 44;
+                note.TextTrimming = TextTrimming.CharacterEllipsis;
+                note.ToolTip = text;
+            }
+            panel.Children.Add(note);
+        }
+        if (imageIds.Count > 0) panel.Children.Add(NoteGallery(imageIds));
+    }
+
     internal Func<EditDialog, bool?>? ItemEditorPresenter { get; set; }
     private bool? ShowItemEditor(EditDialog dialog) => ItemEditorPresenter is { } present ? present(dialog) : dialog.ShowDialog();
     private void SaveNewItem(EditDialog dialog)
     {
         if (dialog.Kind == ItemKind.LongTerm) _service.AddLongTermTask(dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.ImportantTask, dialog.Images, dialog.Color, dialog.DurationDays);
-        else if (dialog.Kind == ItemKind.Event) _service.AddEvent(dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.Importance, dialog.Repeat, dialog.Images, dialog.ImportantTask, dialog.Color, dialog.SessionCount);
+        else if (dialog.Kind == ItemKind.Event) _service.AddEvent(dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.Importance, dialog.Repeat, dialog.Images, dialog.ImportantTask, dialog.Color, dialog.SessionCount, dialog.OccurrenceDraft);
         else _service.AddTask(dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.ImportantTask, dialog.Images, dialog.Color);
     }
     private void OpenTaskEditor(DateOnly date, Action? refresh = null)
@@ -463,21 +490,23 @@ public partial class MainWindow : Window
         RunColorChange(() =>
         {
             if (dialog.Kind != _service.KindOf(task))
-                _service.ConvertItem(task, dialog.Kind, dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.ImportantTask, dialog.Importance, dialog.Repeat, dialog.Scope, dialog.Images, dialog.Color, dialog.Kind == ItemKind.LongTerm ? dialog.DurationDays : null, dialog.SessionCount);
+                _service.ConvertItem(task, dialog.Kind, dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.ImportantTask, dialog.Importance, dialog.Repeat, dialog.Scope, dialog.Images, dialog.Color, dialog.Kind == ItemKind.LongTerm ? dialog.DurationDays : null, dialog.SessionCount, dialog.OccurrenceDraft);
+            else if (task.State == TaskState.Cancelled && dialog.RecurringNotes is { } archivedNotes)
+                _service.EditArchivedEventNotes(task, dialog.ItemTitle, dialog.Date, dialog.ImportantTask, archivedNotes);
             else if (task.State == TaskState.Cancelled)
-                _service.EditTask(task, dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.ImportantTask, dialog.Images);
+                _service.EditTask(task, dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.ImportantTask, dialog.Images, dialog.OccurrenceDraft);
             else if (longTerm)
             {
                 if (dialog.DurationChanged) _service.ValidateLongTermDuration(ev!, dialog.DurationDays);
-                _service.EditLongTerm(task, dialog.ItemTitle, dialog.Notes, dialog.ImportantTask, dialog.Images);
+                _service.EditLongTerm(task, dialog.ItemTitle, dialog.Notes, dialog.ImportantTask, dialog.Images, dialog.OccurrenceDraft);
                 if (dialog.DurationChanged) _service.SetLongTermDuration(ev!, dialog.DurationDays);
             }
             else if (task.IsEvent)
             {
-                _service.EditEvent(task, dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.Importance, dialog.Repeat, dialog.Scope, dialog.Images, dialog.SessionCount);
+                _service.EditEvent(task, dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.Importance, dialog.Repeat, dialog.Scope, dialog.Images, dialog.SessionCount, dialog.RecurringNotes);
                 if (task.IsImportant != dialog.ImportantTask) _service.ToggleImportant(task);
             }
-            else _service.EditTask(task, dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.ImportantTask, dialog.Images);
+            else _service.EditTask(task, dialog.ItemTitle, dialog.Notes, dialog.Date, dialog.ImportantTask, dialog.Images, dialog.OccurrenceDraft);
             if (task.Color != dialog.Color || dialog.ColorScope == EditScope.ThisAndFuture)
                 _service.SetTaskColors([task], dialog.Color, dialog.ColorScope);
         }, refresh);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import {occurrences,imageIds,dateString,portableHash,validateMobileState,ProfileWriter,visible,endLongTerm,convertedOccurrence,completionOrigin,previewImport,resolveImport} from '../src/DailyRecord.Mobile/app.js';
+import {occurrences,imageIds,dateString,portableHash,validateMobileState,ProfileWriter,visible,endLongTerm,convertedOccurrence,completionOrigin,previewImport,resolveImport,taskNotes} from '../src/DailyRecord.Mobile/app.js';
 const event={StartDate:'2024-01-31',EndDate:null,Repeat:'Monthly'};
 assert.deepEqual(occurrences({...event,StartDate:'2027-04-30',EndDate:'2027-05-31',Series:{NominalDay:31}},'2027-04-01','2027-12-31'),['2027-04-30','2027-05-31']);
 assert.deepEqual(occurrences(event,'2024-01-01','2024-03-31'),['2024-01-31','2024-02-29','2024-03-31']);
@@ -32,6 +32,16 @@ if(process.argv[2]){
  invalidTime.Tasks[0].CreatedAt='2026-10-14';assert.throws(()=>validateMobileState(invalidTime));
  state.Tasks[0].ScheduledDate='2026-02-30';assert.throws(()=>validateMobileState(state));
  console.log('PASS portable backup: desktop hash matches browser implementation, PNG references preserved, invalid dates rejected before restore');
+ const noteFile=path.join(path.dirname(process.argv[2]),'event-notes-sample.json');
+ if(fs.existsSync(noteFile)){
+  const backup=JSON.parse(fs.readFileSync(noteFile,'utf8'));assert.equal(await portableHash(backup),backup.Sha256);
+  const data=validateMobileState(JSON.parse(backup.Payload)),record=data.Activities[0];
+  assert.equal(record.Notes,'旧公告');assert.equal(record.OccurrenceNote.Text,'旧单场交接');
+  assert.equal(imageIds(data).length,3);
+  const current=data.Tasks.find(t=>t.State==='Open');assert.equal(taskNotes(data,current).shared.Text,'新公告');
+  const round=resolveImport(previewImport(data,structuredClone(data)),{});assert.deepEqual(round.Activities[0].OccurrenceNote,record.OccurrenceNote);
+  console.log('PASS shared and occurrence notes, historical images and desktop portable backup');
+ }
  const executionFile=path.join(path.dirname(process.argv[2]),'execution-order-sample.json');
  if(fs.existsSync(executionFile)){
   const backup=JSON.parse(fs.readFileSync(executionFile,'utf8'));assert.equal(await portableHash(backup),backup.Sha256);

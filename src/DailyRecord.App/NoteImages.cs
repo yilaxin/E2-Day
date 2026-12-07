@@ -117,14 +117,16 @@ internal sealed class NoteImageEditor : Border
     private readonly Button _upload;
     private readonly Button _paste;
     private readonly string _recordLabel;
+    private readonly string _tagPrefix;
     public IReadOnlyList<NoteImage> Images => _images.ToArray();
     internal Func<IReadOnlyList<string>> SelectFiles { get; set; }
     internal Func<BitmapSource?> ReadClipboardImage { get; set; } = Clipboard.GetImage;
     internal Task PendingImport { get; private set; } = Task.CompletedTask;
 
-    public NoteImageEditor(IEnumerable<NoteImage>? images = null, string recordLabel = "任务")
+    public NoteImageEditor(IEnumerable<NoteImage>? images = null, string recordLabel = "任务", string tagPrefix = "")
     {
         _recordLabel = recordLabel;
+        _tagPrefix = tagPrefix;
         _images = (images ?? []).ToList();
         SelectFiles = () =>
         {
@@ -134,8 +136,8 @@ internal sealed class NoteImageEditor : Border
             var accepted = owner?.IsLoaded == true ? picker.ShowDialog(owner) : picker.ShowDialog();
             return accepted == true ? picker.FileNames : [];
         };
-        _upload = Ui.Button("＋ 上传图片", async () => { PendingImport = AddFilesAsync(SelectFiles()); await PendingImport; }); _upload.Tag = "upload-note-images";
-        _paste = Ui.Button("粘贴图片", Paste); _paste.Tag = "paste-note-image";
+        _upload = Ui.Button("＋ 上传图片", async () => { PendingImport = AddFilesAsync(SelectFiles()); await PendingImport; }); _upload.Tag = _tagPrefix + "upload-note-images";
+        _paste = Ui.Button("粘贴图片", Paste); _paste.Tag = _tagPrefix + "paste-note-image";
         var hint = Ui.Text("最多 8 张 · 单张原图不超过 20 MB · 点击缩略图放大", 10, Ui.Muted);
         hint.Margin = new Thickness(0, 8, 0, 8); _message.Margin = new Thickness(0, 5, 0, 0);
         Child = Ui.Stack(Ui.Row(_upload, _paste), hint, _gallery, _message);
@@ -184,7 +186,7 @@ internal sealed class NoteImageEditor : Border
             var thumbnail = NoteImages.Thumbnail(image, Window.GetWindow(this), 118, 80);
             var name = Ui.Text(image.FileName, 10, Ui.Muted); name.Width = 118; name.TextWrapping = TextWrapping.NoWrap; name.TextTrimming = TextTrimming.CharacterEllipsis;
             var remove = Ui.Button("移除", () => { _images.Remove(image); Render(); _message.Text = $"已从备注移除，保存{_recordLabel}后生效。"; }, quiet: true);
-            remove.Tag = "remove-note-image:" + image.Id; remove.FontSize = 10; remove.Padding = new Thickness(4);
+            remove.Tag = _tagPrefix + "remove-note-image:" + image.Id; remove.FontSize = 10; remove.Padding = new Thickness(4);
             var item = Ui.Stack(thumbnail, name, remove); item.Width = 125; item.Margin = new Thickness(0, 0, 5, 8); _gallery.Children.Add(item);
         }
     }

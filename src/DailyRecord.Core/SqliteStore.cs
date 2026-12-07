@@ -119,8 +119,9 @@ public sealed class SqliteStore : IDisposable
         return images;
     }
 
-    private static IEnumerable<string> ImageIds(AppState state) => state.Tasks.SelectMany(t => t.ImageIds)
-        .Concat(state.Events.SelectMany(e => e.ImageIds)).Concat(state.Activities.SelectMany(a => a.ImageIds)).Distinct();
+    private static IEnumerable<string> ImageIds(AppState state) => state.Tasks.SelectMany(t => t.ImageIds.Concat(t.OccurrenceNote?.ImageIds ?? []))
+        .Concat(state.Events.SelectMany(e => e.ImageIds))
+        .Concat(state.Activities.SelectMany(a => a.ImageIds.Concat(a.OccurrenceNote?.ImageIds ?? []))).Distinct();
 
     public void ExportBackup(string path, AppState state) => WriteBackup(path, state, GetNoteImages(ImageIds(state)));
     public void ExportPortableBackup(string path, AppState state)

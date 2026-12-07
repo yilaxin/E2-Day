@@ -99,7 +99,8 @@ public sealed partial class TaskService
         var regular = EventSessions.DateAt(ev, EventSessions.Index(ev, start), ev.Series!.NominalDay) == start;
         var next = PreviewSeries(start, ev.Repeat, count, regular ? ev : null, start);
         if (next.StartDate != start) throw new ArgumentException("请选择对应农历日的常规月份。");
-        next.Title = ev.Title; next.Notes = ev.Notes; next.ImageIds = [.. ev.ImageIds];
+        var notes = SharedNoteForEditor(ev);
+        next.Title = ev.Title; next.Notes = notes.Text; next.ImageIds = [.. notes.ImageIds];
         next.Importance = ev.Importance; next.IsImportant = ev.IsImportant; next.Color = ev.Color;
         next.Series = next.Series! with { PreviousId = ev.Id };
         return next;
